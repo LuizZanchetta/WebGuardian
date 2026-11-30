@@ -944,11 +944,13 @@ function Confirm-Vigia([string]$Texto) {
 function Invoke-AcaoVigia([string]$Id) {
     switch ($Id) {
         'abrir-painel' {
-            $app = Join-Path $PastaWG 'app\WebGuardian.exe'
-            # Como usuário comum (o explorer da sessão abre), igual ao WebGuardian faz
-            if (Test-Path -LiteralPath $app) { Start-Process explorer.exe -ArgumentList "`"$app`""; return 'Abri o painel do WebGuardian.' }
+            # Pede ao monitor do WebGuardian: ele abre o app ou, com o Controle Inteligente de Aplicativos ligado
+            # (que bloqueia o app compilado no PC), o navegador, sempre como usuário comum
             $g = Join-Path $env:LOCALAPPDATA 'Guardiao\abrir-painel'
-            try { New-Item -ItemType File -Force -Path $g | Out-Null; return 'Pedi ao WebGuardian para abrir o painel.' } catch { return 'Não consegui abrir o painel do WebGuardian.' }
+            try { New-Item -ItemType Directory -Force -Path (Split-Path $g) | Out-Null; New-Item -ItemType File -Force -Path $g | Out-Null } catch { return 'Não consegui abrir o painel do WebGuardian.' }
+            for ($i = 0; $i -lt 30 -and (Test-Path -LiteralPath $g); $i++) { Start-Sleep -Milliseconds 100 }
+            if (Test-Path -LiteralPath $g) { return 'Pedi ao WebGuardian para abrir o painel, mas o monitor dele ainda não respondeu.' }
+            return 'Abri o painel do WebGuardian.'
         }
         'religar-wg' {
             $s = Get-SaudeWG; $script:UltimaSaude = $s

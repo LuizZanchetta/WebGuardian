@@ -16,6 +16,7 @@ Cada versão é publicada em [Releases](https://github.com/LuizZanchetta/WebGuar
 ### Junto com o Defender
 - Nenhum dos dois desliga, restringe ou congela o Defender. O WebGuardian nunca congela os processos do antivírus nem o do Vigia, nem por engano.
 - A verificação extra de um programa isolado agora é feita pelo próprio Defender (MpCmdRun), que cuida do arquivo se achar ameaça.
+- **Controle Inteligente de Aplicativos (Smart App Control):** com ele ligado, como vem no Windows 11 novo, o Windows bloqueia o `WebGuardian.exe`, que é compilado no seu PC e não tem assinatura de empresa. Agora o WebGuardian coopera, **sem desligar nada**: não compila o app, e o painel abre no navegador, com um link de uso único. Os atalhos "WebGuardian" e o botão do Vigia passam a abrir assim. Se o app for bloqueado por outro motivo, o painel abre no navegador em 3 segundos.
 
 ### Verificação rápida e completa
 - **A verificação agora é do próprio WebGuardian.** Ele abre cada arquivo e confere o conteúdo com a base de vírus do Microsoft Defender (ou do antivírus que estiver no lugar dele), pela interface do Windows feita para isso (AMSI). Não pede mais a verificação do Defender e não aproveita uma que o Defender já fez.

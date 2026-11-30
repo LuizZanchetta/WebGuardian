@@ -363,7 +363,9 @@ repositório para avisar.
   proteção, inclusive esta. Se você suspeita de invasão: desconecte da internet, troque
   suas senhas **usando outro aparelho** e rode a **verificação offline** do Defender.
 - O `WebGuardian.exe` é compilado no seu PC e **não tem assinatura digital** — é normal para
-  um projeto pessoal.
+  um projeto pessoal. Com o **Controle Inteligente de Aplicativos** do Windows 11 ligado, o
+  Windows não deixa esse app abrir. O WebGuardian percebe, não compila o app e abre o painel
+  no navegador. Não é preciso desligar nada.
 
 ---
 

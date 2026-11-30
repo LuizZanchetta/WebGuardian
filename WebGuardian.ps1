@@ -256,13 +256,40 @@ function Write-Log([string]$Nivel, [string]$Msg, $Quando = $null) {
     if ($Nivel -ne 'INFO' -and $null -ne $script:FilaAgente -and -not $Msg.StartsWith('[Agente]')) { [void]$script:FilaAgente.Add(@{ nivel = $Nivel; msg = $Msg; quando = $hora }) }
 }
 
+function Test-ControleInteligente {
+    # Controle Inteligente de Aplicativos (Smart App Control) LIGADO? Ele só deixa abrir programas com assinatura
+    # reconhecida, e o WebGuardian.exe é compilado neste PC (sem assinatura). O WebGuardian coopera: não desliga
+    # nada e abre o painel pelo navegador. 1 = ligado; 2 = avaliação (ainda não bloqueia); 0 = desligado.
+    try { return ([int](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction Stop).VerifiedAndReputablePolicyState -eq 1) } catch { return $false }
+}
+
+function Open-PainelNavegador {
+    # Abre o painel no navegador padrão como USUÁRIO COMUM (pelo explorer.exe da sessão), com um código de
+    # uso único: a chave do painel não fica no histórico do navegador
+    if (-not $script:UrlPainel -or -not $script:Porta) {
+        # Fora do monitor (instalador/atualizador): pede ao monitor, que já está rodando, que abra o painel
+        if ((Test-PainelAtivo -Timeout 3) -and $ArqGatilho) { New-Item -ItemType Directory -Force -Path (Split-Path $ArqGatilho) | Out-Null; New-Item -ItemType File -Force -Path $ArqGatilho | Out-Null; return $true }
+        return $false
+    }
+    foreach ($k in @($script:CodigosApp.Keys)) { if ($script:CodigosApp[$k] -lt (Get-Date)) { $script:CodigosApp.Remove($k) } }
+    $cod = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+    $script:CodigosApp[$cod] = (Get-Date).AddSeconds(60)
+    Start-Process explorer.exe -ArgumentList "`"http://127.0.0.1:$($script:Porta)/entrar?c=$cod`""
+    return $true
+}
+
 function Open-Painel {
     # Com o app instalado: abre o WebGuardian.exe como USUÁRIO COMUM (o explorer.exe da sessão
     # é quem inicia), assim a janela do painel nunca herda os poderes de Administrador do monitor.
     $app = Join-Path $Pasta 'app\WebGuardian.exe'
-    if (Test-Path $app) { Start-Process explorer.exe -ArgumentList "`"$app`""; return }
-    # Sem o app (versões antigas): abre no navegador
-    if ($script:UrlPainel) { Start-Process $script:UrlPainel; return }
+    if ((Test-Path $app) -and -not (Test-ControleInteligente)) {
+        Start-Process explorer.exe -ArgumentList "`"$app`""
+        # Se o Windows não deixar o app abrir (bloqueio de segurança), abre pelo navegador em vez de não abrir nada
+        for ($i = 0; $i -lt 30; $i++) { if (Get-Process WebGuardian -ErrorAction SilentlyContinue) { return }; Start-Sleep -Milliseconds 100 }
+        Write-Log 'INFO' 'O app WebGuardian.exe nao abriu (bloqueado pelo Windows?): painel aberto no navegador'
+    }
+    # Sem o app, ou com o Controle Inteligente de Aplicativos ligado: abre no navegador
+    if (Open-PainelNavegador) { return }
     # Fora do monitor: sobe um painel avulso (o processo atual já é administrador)
     Start-Process powershell.exe -WindowStyle Minimized -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Minimized', '-File', "`"$PSCommandPath`"", '-Painel')
 }
@@ -3933,6 +3960,10 @@ function Build-App([string]$Origem) {
     # O WebGuardian.exe não vem pronto no repositório: é compilado neste PC a partir de app\GuardiaoApp.cs
     # (usa o compilador C# que já vem no Windows; nada é baixado).
     $exe = Join-Path $Origem 'WebGuardian.exe'
+    if (Test-ControleInteligente) {
+        Write-Host 'Controle Inteligente de Aplicativos ligado: o painel abre pelo navegador (o app compilado aqui seria bloqueado; nada foi desligado).' -ForegroundColor Cyan
+        return $false
+    }
     if (Test-Path $exe) { return $true }
     $comp = Join-Path $Origem 'app\compilar.ps1'
     if (-not (Test-Path $comp)) { return $false }
@@ -4139,8 +4170,46 @@ function New-AcaoMonitor([string]$Destino, [switch]$Simples) {
     return New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $args0
 }
 
+function Set-AtalhosPainelNavegador([string]$Nome = 'WebGuardian') {
+    # Atalhos que NÃO dependem do WebGuardian.exe: pedem ao monitor que abra o painel (pelo navegador). Usam o
+    # powershell.exe do Windows (assinado pela Microsoft), que o Controle Inteligente de Aplicativos permite.
+    $destino = Join-Path $Pasta 'Guardiao.ps1'
+    $cmd = '$g = Join-Path $env:LOCALAPPDATA ''Guardiao\abrir-painel''; New-Item -ItemType File -Force -Path $g | Out-Null; ' +
+           'for ($i = 0; $i -lt 25 -and (Test-Path $g); $i++) { Start-Sleep -Milliseconds 200 }; ' +
+           'if (Test-Path $g) { Remove-Item $g; Start-Process powershell -Verb RunAs -ArgumentList ''-NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized -File "' + $destino + '" -Painel'' }'
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($dir in [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs')) {
+        try {
+            $lnk = $shell.CreateShortcut((Join-Path $dir "$Nome.lnk"))
+            $lnk.TargetPath = 'powershell.exe'
+            $lnk.Arguments = "-NoProfile -WindowStyle Hidden -Command `"$($cmd.Replace('"', '\"'))`""
+            $lnk.WindowStyle = 7; $lnk.IconLocation = 'imageres.dll,101'; $lnk.Description = "$Nome - painel de protecao (abre no navegador)"
+            $lnk.Save()
+        } catch { }
+    }
+}
+
+function Update-AtalhosPainel {
+    # Na partida do monitor: com o Controle Inteligente de Aplicativos ligado, os atalhos que apontam para o
+    # WebGuardian.exe não abririam nada; troca por atalhos que abrem o painel no navegador
+    if (-not (Test-ControleInteligente)) { return }
+    $shell = New-Object -ComObject WScript.Shell; $trocar = $false
+    foreach ($dir in [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs')) {
+        $f = Join-Path $dir 'WebGuardian.lnk'
+        if (Test-Path -LiteralPath $f) { try { if ("$($shell.CreateShortcut($f).TargetPath)" -like '*WebGuardian.exe') { $trocar = $true } } catch { } }
+    }
+    if ($trocar) { Set-AtalhosPainelNavegador; Write-Log 'INFO' 'Controle Inteligente de Aplicativos ligado: atalhos do WebGuardian passam a abrir o painel no navegador (nada foi desligado)' }
+}
+
 function Install-App([string]$Origem) {
     # Instala o WebGuardian.exe em C:\ProgramData\Guardiao\app (usuários só leem/executam; só Administrador altera)
+    if (Test-ControleInteligente) {
+        # O Windows bloquearia o app compilado aqui: atalhos pelo navegador (cooperando, sem desligar nada)
+        Set-AtalhosPainelNavegador
+        Remove-Item (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Painel Guardiao.lnk') -ErrorAction SilentlyContinue
+        Remove-AtalhosApp $NomeAtalhoAntigo
+        return $true
+    }
     $exeOrig = Join-Path $Origem 'WebGuardian.exe'
     if (-not (Test-Path $exeOrig)) { return $false }
     $dirApp = Join-Path $Pasta 'app'
@@ -4487,6 +4556,7 @@ switch ($PSCmdlet.ParameterSetName) {
         Write-Log 'INFO' "WebGuardian $VersaoGuardiao iniciado (intervalo ${IntervaloSegundos}s, somente alertar: $SomenteAlertar)"
         Initialize-Icone
         try { Update-Autenticidade } catch { Write-Log 'INFO' "Erro ao conferir a assinatura oficial: $_" }
+        try { Update-AtalhosPainel } catch { }   # Controle Inteligente de Aplicativos ligado: atalhos pelo navegador
         # Painel fica sempre no ar dentro do monitor (abrir = instantâneo)
         if (-not (Test-Path $PastaUsuario)) { New-Item -ItemType Directory -Path $PastaUsuario -Force | Out-Null }
         Remove-Item $ArqGatilho -ErrorAction SilentlyContinue
