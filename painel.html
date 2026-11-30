@@ -751,6 +751,15 @@ body.fab-on .toast{bottom:116px}
         <ul class="dls" id="dl-resumo"></ul>
       </section>
     </div>
+
+    <div class="g" id="g-vigia" style="display:none">
+      <section class="s16" aria-labelledby="h-vigia">
+        <div class="sec-t"><h2 id="h-vigia">Vigia</h2><span class="badge" id="n-vigia">0</span>
+          <span class="sub" id="vigia-sub">Parte do WebGuardian: confere por conta própria e cobre se o monitor falhar. Só neste PC, sem internet.</span></div>
+        <ul class="threats" id="vigia-perg"></ul>
+        <ul class="feed" id="vigia-rec"></ul>
+      </section>
+    </div>
   </div>
 
   <!-- ============================ DECISÕES ============================ -->
@@ -1105,7 +1114,8 @@ function confirmar(titulo, alvo, texto, rotulo, perigo, ic, op) {
 }
 async function executar(acao, id, btn) {
   if (btn) { btn.disabled = true; btn.setAttribute('aria-busy','true'); }
-  try { const r = await api('/api/acao', {acao, id}); toast(r.mensagem || 'Feito.', /^Erro/.test(r.mensagem || '')); }
+  const corpo = {acao, id}; if (btn && btn.dataset.valor) corpo.valor = btn.dataset.valor;   // ex.: resposta ao Vigia
+  try { const r = await api('/api/acao', corpo); toast(r.mensagem || 'Feito.', /^Erro/.test(r.mensagem || '')); }
   catch (e) { toast('Não foi possível concluir: ' + e.message, true); }
   finally { if (btn) { btn.disabled = false; btn.removeAttribute('aria-busy'); } atualizar(); }
 }
@@ -1264,6 +1274,37 @@ function render(s) {
   const varrendo = !!(vr && vr.ativo);
   document.querySelectorAll('[data-acao="scanRapido"],[data-acao="scanCompleto"]').forEach(b => { b.disabled = varrendo; });
   $('e-scan-s').textContent = varrendo ? 'Em andamento: ' + vr.pct + '%' + (vr.motor ? '' : ' (estimado)') : 'O WebGuardian abre cada arquivo e confere com a base do ' + (outro ? outro.nome : 'Defender');
+
+  // Vigia (parte do WebGuardian): situação, perguntas "Foi você?" e os últimos vereditos dele
+  const vg = s.vigia;
+  $('g-vigia').style.display = vg && vg.instalado ? '' : 'none';
+  if (vg && vg.instalado) {
+    const MODO_VG = { acompanhando:'acompanhando o WebGuardian', aguardando:'esperando o WebGuardian terminar de atualizar', religando:'religando o monitor', cobrindo:'COBRINDO: o monitor está fora do ar', pausado:'em pausa', iniciando:'começando' };
+    const perg = list(vg.perguntas);
+    $('n-vigia').textContent = String(perg.length);
+    const partes = [vg.estado === 'ok' ? 'Vigia oficial, ' + (MODO_VG[vg.modo] || 'rodando') : acentuar(vg.detalhe || '')];
+    if (vg.ultimaConferencia) partes.push('última conferência à parte: ' + curta(vg.ultimaConferencia));
+    $('vigia-sub').textContent = partes.filter(Boolean).join(' · ');
+    const ulP = $('vigia-perg'); ulP.replaceChildren();
+    for (const p of perg) {
+      const li = el('li'), meio = el('div');
+      meio.append(el('div', 'nm', p.pergunta), el('span', 'sub', [p.titulo, p.explicacao].filter(Boolean).join(' · ')));
+      const r = el('div', 'r');
+      for (const [rot, val, cls] of [['Fui eu','sim','btn'], ['Não fui eu','nao','btn danger'], ['Não sei','naosei','btn ghost']]) {
+        const b = el('button', cls, rot); b.dataset.acao = 'vigiaResposta'; b.dataset.id = String(p.id); b.dataset.valor = val; r.append(b);
+      }
+      li.append(el('span', 'di warn', ''), meio, r); ulP.append(li);
+    }
+    const VER_VG = { 'alarme-falso':['Alarme falso','ok'], inofensivo:['Inofensivo','ok'], atencao:['Atenção','warn'], grave:['GRAVE','bad'], perguntar:['Preciso de você','warn'] };
+    const ulR = $('vigia-rec'); ulR.replaceChildren();
+    for (const x of list(vg.recentes).slice().reverse()) {
+      const [rot, tom] = VER_VG[x.veredito] || ['—', ''];
+      const li = el('li'), meio = el('div');
+      meio.append(el('div', 'nm', x.titulo || '—'), el('span', 'sub', acentuar(x.respostaTexto || x.recomendacao || '')));
+      const r = el('div', 'r'), t = el('time', null, rel(x.quando)); t.title = curta(x.quando);
+      r.append(badge(rot, tom), t); li.append(meio, r); ulR.append(li);
+    }
+  }
 
   // Compactados com senha: ficaram por último; "Conferir com senha" abre a janela do Windows para digitar a senha
   const cs = list(s.compactadosSenha), csPend = cs.filter(x => x.estado === 'aguardando');

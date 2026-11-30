@@ -286,9 +286,12 @@ function Open-Painel {
         Start-Process explorer.exe -ArgumentList "`"$app`""
         # Se o Windows não deixar o app abrir (bloqueio de segurança), abre pelo navegador em vez de não abrir nada
         for ($i = 0; $i -lt 30; $i++) { if (Get-Process WebGuardian -ErrorAction SilentlyContinue) { return }; Start-Sleep -Milliseconds 100 }
-        Write-Log 'INFO' 'O app WebGuardian.exe nao abriu (bloqueado pelo Windows?): painel aberto no navegador'
+        Write-Log 'INFO' 'O app WebGuardian.exe nao abriu (bloqueado pelo Windows?): abrindo a janela do app pelo lancador'
     }
-    # Sem o app, ou com o Controle Inteligente de Aplicativos ligado: abre no navegador
+    # Controle Inteligente de Aplicativos ligado (ou o .exe não abriu): a MESMA janela de aplicativo, pelo lançador,
+    # aberta pelo explorer da sessão (usuário comum, nunca com os poderes de Administrador do monitor)
+    if ($ModoAtual -eq 'Monitorar' -and (Test-Path -LiteralPath $AtalhoLancador)) { Start-Process explorer.exe -ArgumentList "`"$AtalhoLancador`""; return }
+    # Último recurso: o navegador padrão
     if (Open-PainelNavegador) { return }
     # Fora do monitor: sobe um painel avulso (o processo atual já é administrador)
     Start-Process powershell.exe -WindowStyle Minimized -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Minimized', '-File', "`"$PSCommandPath`"", '-Painel')
@@ -2157,6 +2160,13 @@ function Get-TextoConfirmacao([string]$Acao, [string]$Id, $Valor = $null) {
         'scanOffline'     { return "Reiniciar o computador AGORA para a verificacao offline do Defender?`nSalve seus arquivos antes." }
         'limparAmeacas'   { return "Esconder do painel a lista de ameacas ja detectadas?`n(O historico oficial continua no Defender.)" }
         'limparHistorico' { return "Limpar o historico de itens ja liberados ou apagados?`n(Os pendentes continuam.)" }
+        'vigiaResposta' {
+            # "Fui eu" deixa o alerta como inofensivo e o Vigia não pergunta mais sobre aquilo: só com a confirmação do Windows
+            if ("$Valor" -eq 'sim') {
+                $al = $null; try { $al = @(@(Read-JsonVigia 'alertas.json') | Where-Object { $_ -and "$($_.id)" -eq $Id }) | Select-Object -First 1 } catch { }
+                $t = 'este aviso'; if ($al) { $t = "$($al.titulo)" }
+                return "Responder FUI EU ao Vigia?`n$t`nEle passa a tratar isso como seu e nao pergunta de novo."
+            } }
         'esquecerCompactado' {
             $p = @(Get-Protegidos | Where-Object { "$($_.id)" -eq $Id }) | Select-Object -First 1
             if ($p) { return "Tirar da lista este compactado com senha SEM conferir o que tem dentro?`n$($p.arquivo)" } }
@@ -3669,6 +3679,7 @@ function Get-EstadoPainel {
         redeIsolada = (Test-Path $ArqRede)
         scan        = $scan
         varredura   = $varr
+        vigia       = $(try { Get-Cacheado 'vigia' 4 { Get-EstadoVigiaPainel } } catch { $null })
         compactadosSenha = @(Get-Protegidos | Select-Object -Last 20 | ForEach-Object { @{ id = [int]$_.id; arquivo = "$($_.arquivo)"; interno = "$($_.interno)"; estado = "$($_.estado)"; resultado = "$($_.resultado)"; quando = "$($_.quando)" } })
         conferindoSenha = [bool]$script:TarefaSenha
         winrar      = [bool](Get-Cacheado 'winrar' 60 { Get-WinRarConfiavel })
@@ -3888,6 +3899,7 @@ function Invoke-PedidoPainel($ctx) {
                 'scanRapido'      { Start-Varredura 'rapida' }
                 'scanCompleto'    { Start-Varredura 'completa' }
                 'senhaCompactado' { $n = 0; if ([int]::TryParse($id, [ref]$n)) { Start-ConferirComSenha $n } else { 'Item invalido.' } }
+                'vigiaResposta'   { $n = 0; if ([int]::TryParse($id, [ref]$n)) { $m = Add-RespostaVigia $n "$valor"; $script:Cache.Remove('vigia'); $m } else { 'Item invalido.' } }
                 'esquecerCompactado' { $n = 0; if ([int]::TryParse($id, [ref]$n)) { $l2 = @(Get-Protegidos | Where-Object { [int]$_.id -ne $n }); Save-Protegidos $l2; 'Tirado da lista.' } else { 'Item invalido.' } }
                 'atualizarDef'    { Start-AtualizacaoDefender 'pedido no painel' }
                 'limparDownloads' { Clear-DownloadsVerificados }
@@ -4085,6 +4097,51 @@ function Step-PedidoVigia {
     [void](Install-VigiaJunto $origem 'pedido do Atualizar')
 }
 
+function Read-JsonVigia([string]$Nome) {
+    $a = Join-Path $PastaVigiaIns $Nome
+    if (-not (Test-Path -LiteralPath $a)) { return $null }
+    try { $j = [IO.File]::ReadAllText($a, [Text.Encoding]::UTF8).TrimStart([char]0xFEFF) | ConvertFrom-Json; return $j } catch { return $null }   # quem chama usa @()
+}
+
+function Get-EstadoVigiaPainel {
+    # O Vigia dentro do painel (um só aplicativo): situação, perguntas "Foi você?" e os últimos vereditos dele
+    $t = Test-VigiaInstalado
+    $r = @{ instalado = ($t.estado -ne 'sem-pacote'); estado = $t.estado; detalhe = $t.detalhe; modo = ''; perguntas = @(); recentes = @(); ultimaConferencia = ''; ultimaVerifWG = '' }
+    if ($t.estado -in 'sem-pacote', 'sumiu') { return $r }
+    $e = Read-JsonVigia 'estado.json'
+    if ($e) { $r.modo = "$($e.modo)"; $r.ultimaConferencia = "$($e.ultimaConfVigia)"; $r.ultimaVerifWG = "$($e.ultimaVerifWG)" }
+    $al = @(Read-JsonVigia 'alertas.json'); $al = @($al | Where-Object { $_ })
+    $r.perguntas = @($al | Where-Object { $_.pergunta -and -not $_.resposta } | Select-Object -Last 10 | ForEach-Object {
+        @{ id = [int]$_.id; quando = "$($_.quando)"; titulo = "$($_.titulo)"; explicacao = "$($_.explicacao)"; pergunta = "$($_.pergunta)" } })
+    $r.recentes = @($al | Where-Object { $_.resposta -ne 'historico' } | Select-Object -Last 6 | ForEach-Object {
+        @{ id = [int]$_.id; quando = "$($_.quando)"; titulo = "$($_.titulo)"; veredito = "$($_.veredito)"; resposta = "$($_.resposta)"; respostaTexto = "$($_.respostaTexto)"; recomendacao = "$($_.recomendacao)" } })
+    return $r
+}
+
+function Add-RespostaVigia([int]$Id, [string]$Resposta) {
+    # Resposta dada no painel: vai para a pasta do Vigia (só Administradores alteram), que ele lê em até 3 s
+    if ($Resposta -notin 'sim', 'nao', 'naosei') { return 'Resposta invalida.' }
+    $al = @(@(Read-JsonVigia 'alertas.json') | Where-Object { $_ -and [int]$_.id -eq $Id }) | Select-Object -First 1
+    if (-not $al) { return 'Nao achei essa pergunta do Vigia.' }
+    if ($al.resposta) { return 'Essa pergunta ja foi respondida.' }
+    $arq = Join-Path $PastaVigiaIns 'respostas.json'
+    $l = @(); if (Test-Path -LiteralPath $arq) { $l = @(Read-JsonVigia 'respostas.json') | Where-Object { $_ } }
+    $l = @(@($l) + [pscustomobject]@{ id = $Id; resposta = $Resposta; quando = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') })
+    [IO.File]::WriteAllText($arq, (ConvertTo-Json -InputObject @($l) -Depth 3), (New-Object Text.UTF8Encoding $false))
+    $txt = @{ sim = 'Fui eu'; nao = 'Nao fui eu'; naosei = 'Nao sei' }[$Resposta]
+    Write-Log 'INFO' "Resposta '$txt' dada no painel para a pergunta do Vigia: $($al.titulo)"
+    return "Resposta enviada ao Vigia: $txt."
+}
+
+function Step-AvisosVigia {
+    # Um só aplicativo: os avisos do Vigia saem pelo ícone do WebGuardian enquanto ele está funcionando
+    $arq = Join-Path $PastaVigiaIns 'avisos.json'
+    if (-not (Test-Path -LiteralPath $arq)) { return }
+    $l = @(@(Read-JsonVigia 'avisos.json') | Where-Object { $_ })
+    Remove-Item -LiteralPath $arq -Force -ErrorAction SilentlyContinue
+    foreach ($a in @($l | Select-Object -Last 3)) { Show-Alerta "$($a.titulo -replace '^Vigia', 'WebGuardian Vigia')" "$($a.texto)" }
+}
+
 function Test-VigiaJunto {
     # A cada 10 min: o Vigia oficial está instalado e rodando? Se sumiu ou foi alterado, reinstala a cópia assinada.
     if ((Get-Date) -lt $script:ProxTesteVigia) { return }
@@ -4170,22 +4227,60 @@ function New-AcaoMonitor([string]$Destino, [switch]$Simples) {
     return New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $args0
 }
 
-function Set-AtalhosPainelNavegador([string]$Nome = 'WebGuardian') {
-    # Atalhos que NÃO dependem do WebGuardian.exe: pedem ao monitor que abra o painel (pelo navegador). Usam o
-    # powershell.exe do Windows (assinado pela Microsoft), que o Controle Inteligente de Aplicativos permite.
-    $destino = Join-Path $Pasta 'Guardiao.ps1'
-    $cmd = '$g = Join-Path $env:LOCALAPPDATA ''Guardiao\abrir-painel''; New-Item -ItemType File -Force -Path $g | Out-Null; ' +
-           'for ($i = 0; $i -lt 25 -and (Test-Path $g); $i++) { Start-Sleep -Milliseconds 200 }; ' +
-           'if (Test-Path $g) { Remove-Item $g; Start-Process powershell -Verb RunAs -ArgumentList ''-NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized -File "' + $destino + '" -Painel'' }'
+$LancadorApp = Join-Path $Pasta 'app\abrir-painel.ps1'     # lançador do app sem o .exe (Controle Inteligente de Aplicativos)
+$AtalhoLancador = Join-Path $Pasta 'app\WebGuardian.lnk'    # o monitor abre por aqui, via explorer, como usuário comum
+
+function Get-CodigoLancador {
+    # O WebGuardian.exe só pede um link ao monitor e abre o painel no motor do Microsoft Edge em MODO APP (janela
+    # própria, sem barra de endereço, perfil separado). Este lançador faz o mesmo pelo powershell.exe do Windows,
+    # assinado pela Microsoft, que o Controle Inteligente de Aplicativos permite. É a MESMA janela de aplicativo.
+    return @'
+# WebGuardian - abre o painel numa janela de aplicativo (motor do Microsoft Edge em modo app), como usuario comum.
+# Gerado pelo WebGuardian (usado quando o Controle Inteligente de Aplicativos bloqueia o WebGuardian.exe).
+$pasta = Join-Path $env:LOCALAPPDATA 'Guardiao'
+New-Item -ItemType Directory -Force -Path $pasta | Out-Null
+$resp = Join-Path $pasta 'app.url'; Remove-Item -LiteralPath $resp -Force -ErrorAction SilentlyContinue
+New-Item -ItemType File -Force -Path (Join-Path $pasta 'abrir-app') | Out-Null
+for ($i = 0; $i -lt 900 -and -not (Test-Path -LiteralPath $resp); $i++) { Start-Sleep -Milliseconds 100 }
+if (-not (Test-Path -LiteralPath $resp)) {
+    Add-Type -AssemblyName System.Windows.Forms
+    [void][System.Windows.Forms.MessageBox]::Show('O monitor do WebGuardian nao respondeu. Reinicie o computador ou rode o INSTALAR WEBGUARDIAN.bat de novo.', 'WebGuardian')
+    exit
+}
+$url = ''; try { $url = ([IO.File]::ReadAllText($resp)).Trim() } catch { }
+Remove-Item -LiteralPath $resp -Force -ErrorAction SilentlyContinue
+if ($url -notmatch '^http://127\.0\.0\.1:\d{2,5}/entrar\?c=[0-9a-f]{32,64}$') { exit }   # so o link do proprio PC
+$edge = $null
+foreach ($k in 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe') {
+    $v = (Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue).'(default)'; if ($v -and (Test-Path -LiteralPath $v)) { $edge = $v; break }
+}
+if (-not $edge) { foreach ($pf in ${env:ProgramFiles(x86)}, $env:ProgramFiles) { $c = Join-Path "$pf" 'Microsoft\Edge\Application\msedge.exe'; if ($pf -and (Test-Path -LiteralPath $c)) { $edge = $c; break } } }
+if (-not $edge) { Start-Process $url; exit }
+Start-Process -FilePath $edge -ArgumentList @("--app=`"$url`"", "--user-data-dir=`"$(Join-Path $pasta 'perfil-app')`"", '--window-size=1360,900',
+    '--no-first-run', '--no-default-browser-check', '--disable-sync', '--disable-features=msEdgeSidebarV2,msHubApps,EdgeCollections')
+'@
+}
+
+function Install-LancadorApp {
+    $dirApp = Join-Path $Pasta 'app'
+    New-Item -ItemType Directory -Force -Path $dirApp | Out-Null
+    icacls $dirApp /grant '*S-1-5-32-545:(OI)(CI)RX' | Out-Null   # usuários só leem/executam; só Administrador altera
+    if ($DirScript) { $ico = Join-Path $DirScript 'app\webguardian.ico'; if (Test-Path -LiteralPath $ico) { Copy-Item -LiteralPath $ico (Join-Path $dirApp 'webguardian.ico') -Force -ErrorAction SilentlyContinue } }
+    [IO.File]::WriteAllText($LancadorApp, (Get-CodigoLancador), (New-Object Text.UTF8Encoding $true))
+    $icone = Join-Path $dirApp 'webguardian.ico'; if (-not (Test-Path -LiteralPath $icone)) { $icone = 'imageres.dll,101' }
     $shell = New-Object -ComObject WScript.Shell
+    $lnk = $shell.CreateShortcut($AtalhoLancador)
+    $lnk.TargetPath = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$LancadorApp`""
+    $lnk.WindowStyle = 7; $lnk.IconLocation = $icone; $lnk.Description = 'WebGuardian - painel de protecao'
+    $lnk.Save()
+}
+
+function Set-AtalhosPainelNavegador([string]$Nome = 'WebGuardian') {
+    # Atalhos que NÃO dependem do WebGuardian.exe: abrem a MESMA janela de aplicativo pelo lançador
+    Install-LancadorApp
     foreach ($dir in [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs')) {
-        try {
-            $lnk = $shell.CreateShortcut((Join-Path $dir "$Nome.lnk"))
-            $lnk.TargetPath = 'powershell.exe'
-            $lnk.Arguments = "-NoProfile -WindowStyle Hidden -Command `"$($cmd.Replace('"', '\"'))`""
-            $lnk.WindowStyle = 7; $lnk.IconLocation = 'imageres.dll,101'; $lnk.Description = "$Nome - painel de protecao (abre no navegador)"
-            $lnk.Save()
-        } catch { }
+        try { Copy-Item -LiteralPath $AtalhoLancador -Destination (Join-Path $dir "$Nome.lnk") -Force } catch { }
     }
 }
 
@@ -4193,12 +4288,13 @@ function Update-AtalhosPainel {
     # Na partida do monitor: com o Controle Inteligente de Aplicativos ligado, os atalhos que apontam para o
     # WebGuardian.exe não abririam nada; troca por atalhos que abrem o painel no navegador
     if (-not (Test-ControleInteligente)) { return }
+    Install-LancadorApp   # sempre presente e atualizado (o monitor abre a janela do app por ele)
     $shell = New-Object -ComObject WScript.Shell; $trocar = $false
     foreach ($dir in [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs')) {
         $f = Join-Path $dir 'WebGuardian.lnk'
-        if (Test-Path -LiteralPath $f) { try { if ("$($shell.CreateShortcut($f).TargetPath)" -like '*WebGuardian.exe') { $trocar = $true } } catch { } }
+        if (Test-Path -LiteralPath $f) { try { $l = $shell.CreateShortcut($f); if ("$($l.TargetPath)" -like '*WebGuardian.exe' -or "$($l.Arguments)" -notmatch 'abrir-painel\.ps1') { $trocar = $true } } catch { } }
     }
-    if ($trocar) { Set-AtalhosPainelNavegador; Write-Log 'INFO' 'Controle Inteligente de Aplicativos ligado: atalhos do WebGuardian passam a abrir o painel no navegador (nada foi desligado)' }
+    if ($trocar) { Set-AtalhosPainelNavegador; Write-Log 'INFO' 'Controle Inteligente de Aplicativos ligado: atalhos do WebGuardian passam a abrir a janela do app pelo lancador (nada foi desligado)' }
 }
 
 function Install-App([string]$Origem) {
@@ -4594,6 +4690,7 @@ switch ($PSCmdlet.ParameterSetName) {
                 if ((Get-Date) -ge $script:ProxAutenticidade) { try { Update-Autenticidade } catch { } }   # arquivos instalados intactos?
                 try { Step-PedidoVigia } catch { Write-Log 'INFO' "Erro no pedido do Vigia: $_" }    # Atualizar vindo de versão antiga: instala o Vigia junto
                 try { Test-VigiaJunto } catch { Write-Log 'INFO' "Erro ao conferir o Vigia: $_" }    # a cada 10 min: o Vigia oficial está instalado e rodando?
+                try { Step-AvisosVigia } catch { }                                                   # avisos do Vigia pelo ícone do WebGuardian
                 try { Step-VarreduraAutomatica } catch { Write-Log 'INFO' "Erro na verificacao automatica: $_" }   # 1x por dia, sem abrir nada
                 try { Step-Agente } catch { Write-Log 'INFO' "Erro no agente do painel: $_" }   # análises, regras de emergência e relatório do dia
                 $desde = $agora.AddSeconds(-10)   # sobreposicao; duplicados sao ignorados pelo RecordId

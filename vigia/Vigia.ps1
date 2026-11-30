@@ -227,11 +227,44 @@ function Remove-Acentos([string]$Texto) {
 }
 
 # ------------------------------ Registro, avisos e conversa ------------------------------
+function Test-WGCuidando { return ($script:Modo -in 'acompanhando', 'aguardando', 'iniciando', 'pausado') }
+
 function Show-AvisoVigia([string]$Titulo, [string]$Texto) {
+    # O Vigia faz parte do WebGuardian: com o WebGuardian funcionando, o aviso sai pelo ícone DELE (um só app).
+    # Com o WebGuardian fora do ar, o Vigia mostra o próprio ícone e avisa sozinho (é a reserva).
+    if ((Test-WGCuidando) -and (Test-Path -LiteralPath $PastaVigia)) {
+        try {
+            $arq = Get-ArqVigia 'avisos.json'
+            $l = @(Read-Json $arq | Where-Object { $_ }) | Select-Object -Last 19
+            Save-Json $arq @(@($l) + [pscustomobject]@{ quando = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'); titulo = $Titulo; texto = $Texto })
+            return
+        } catch { }
+    }
     try {
         if (-not $script:Icone) { return }
+        $script:Icone.Visible = $true
         $script:Icone.ShowBalloonTip(15000, $Titulo, $Texto, [System.Windows.Forms.ToolTipIcon]::Warning)
     } catch { }
+}
+
+function Update-IconeVigia {
+    # Um só aplicativo: o ícone do Vigia perto do relógio só aparece quando o WebGuardian não está cuidando
+    try { if ($script:Icone) { $script:Icone.Visible = -not (Test-WGCuidando) } } catch { }
+}
+
+function Step-RespostasPainel {
+    # Respostas "Fui eu / Não fui eu / Não sei" dadas no painel do WebGuardian. O arquivo fica na pasta do Vigia,
+    # que só Administradores alteram: só o monitor do WebGuardian (Administrador) consegue escrever ali.
+    $arq = Get-ArqVigia 'respostas.json'
+    if (-not (Test-Path -LiteralPath $arq)) { return }
+    $l = @(Read-Json $arq | Where-Object { $_ })
+    Remove-Item -LiteralPath $arq -Force -ErrorAction SilentlyContinue
+    foreach ($r in $l) {
+        $id = 0; if (-not [int]::TryParse("$($r.id)", [ref]$id)) { continue }
+        if ("$($r.resposta)" -notin 'sim', 'nao', 'naosei') { continue }
+        $res = Set-RespostaAlerta $id "$($r.resposta)"
+        Add-Fala 'vigia' "Resposta dada no painel do WebGuardian. $($res.Texto)" @($res.Botoes)
+    }
 }
 
 function Add-EventoCofre([string]$Nivel, [string]$Msg) {
@@ -669,7 +702,7 @@ function Add-AlertaWG([datetime]$Quando, [string]$Nivel, [string]$Msg, [switch]$
             'alarme-falso' { Add-Fala 'vigia' "Alarme falso: $($al.titulo)`n$($al.explicacao)" ; Show-AvisoVigia 'Vigia: alarme falso' "$($al.titulo). Pode ficar tranquilo." }
             'inofensivo'   { Add-Fala 'vigia' $texto }
             'perguntar'    { Add-Fala 'vigia' $texto $botoes; Show-AvisoVigia 'Vigia: preciso de você' "$($al.pergunta) (clique para responder)" }
-            'grave'        { Add-Fala 'vigia' $texto $botoes; Show-AvisoVigia 'Vigia: GRAVE' "$($al.titulo). $($al.recomendacao)"; Show-Janela 'conversa' }
+            'grave'        { Add-Fala 'vigia' $texto $botoes; Show-AvisoVigia 'Vigia: GRAVE' "$($al.titulo). $($al.recomendacao)"; if (-not (Test-WGCuidando)) { Show-Janela 'conversa' } }
             default        { Add-Fala 'vigia' $texto $botoes; Show-AvisoVigia 'Vigia: atenção' $al.titulo }
         }
         Show-ProximaPergunta $botoes
@@ -762,6 +795,7 @@ function Read-LinhasNovasWG {
 }
 
 function Step-RegistroWG {
+    try { Step-RespostasPainel } catch { }   # respostas dadas no painel do WebGuardian
     foreach ($l in @(Read-LinhasNovasWG)) {
         # Começo de uma verificação do WebGuardian: a diária do Vigia espera (os dois não pesam no PC ao mesmo tempo)
         if ($l.linha -match '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \[INFO\] Verificacao propria (rapida|completa) iniciada') {
@@ -1578,6 +1612,8 @@ function Step-Vigia {
     if ($script:Modo -eq 'cobrindo') { Step-Cobertura }
     if (($agora - $script:UltimaTarefas).TotalMinutes -ge $MinTarefas) { $script:UltimaTarefas = $agora; try { Test-TarefasEscondidas } catch { } }
     try { Step-ConferenciaVigia } catch { }
+    $script:Estado.modo = $script:Modo   # o painel do WebGuardian mostra a situação do Vigia
+    Update-IconeVigia
     Update-NotaEstado
 }
 
@@ -1800,7 +1836,7 @@ function New-IconeVigia {
     $script:Icone = New-Object System.Windows.Forms.NotifyIcon
     $script:Icone.Icon = [System.Drawing.SystemIcons]::Shield
     $script:Icone.Text = 'WebGuardian Vigia'
-    $script:Icone.Visible = $true
+    $script:Icone.Visible = -not (Test-WGCuidando)   # um só app: com o WebGuardian cuidando, fica só o ícone dele
     $script:Icone.add_DoubleClick({ Show-Janela })
     $script:Icone.add_BalloonTipClicked({ Show-Janela 'conversa' })
     $m = New-Object System.Windows.Forms.ContextMenuStrip
@@ -1909,7 +1945,8 @@ function Install-Vigia([string]$PastaCofre, [bool]$ComColetaWG, [bool]$Silencios
     $prin = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Highest
     $conf = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -StartWhenAvailable
     Register-ScheduledTask -TaskName $NomeTarefaVigia -Action $acao -Trigger @($gat1, $gat2) -Principal $prin -Settings $conf -Description 'Companheiro do WebGuardian: explica alertas, conversa e cobre falhas. 100% local, sem rede.' -Force | Out-Null
-    Set-AtalhoVigia $destino
+    # Um só aplicativo: o Vigia não tem atalho próprio (ele aparece dentro do painel do WebGuardian)
+    foreach ($pasta in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'))) { Remove-Item -LiteralPath (Join-Path $pasta 'WebGuardian Vigia.lnk') -Force -ErrorAction SilentlyContinue }
     Stop-Vigia
     Start-ScheduledTask -TaskName $NomeTarefaVigia
     $cofreTxt = 'nenhum'; if ($PastaCofre) { $cofreTxt = $PastaCofre }

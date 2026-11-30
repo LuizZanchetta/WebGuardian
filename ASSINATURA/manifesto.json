@@ -3,10 +3,10 @@
   "versao": "2.2.0",
   "fonteOficial": "https://github.com/LuizZanchetta/WebGuardian",
   "impressaoDigital": "WG-D0C5-ACA9-5777-6D53-ED11",
-  "assinadoEm": "2026-11-30 19:54",
+  "assinadoEm": "2026-11-30 20:03",
   "arquivos": {
-    "WebGuardian.ps1": "de71f1786a17f172556375aa00ebc4e87f474b0db6cccdb9ab64196a1f9dc483",
-    "painel.html": "d0d8250bc89255ea7d24405a971e4b50c3111d2557021aa2895744ff30d28f14",
+    "WebGuardian.ps1": "b92e7289d9442b6f836e3d1e35e7618a8e5cc533813bd223b1b4b05052a9fa77",
+    "painel.html": "9ee807b7e36930e7eb4bea60655ace7be6b307f2f29256c4208d5151ee49db98",
     "INSTALAR WEBGUARDIAN.bat": "6d644298022d636c8b41bfa84a90cd737d264a7ea210a1ba5a086985a121e7d1",
     "ATUALIZAR WEBGUARDIAN.bat": "9466f5b2786a2de736e72220720ac1a3929b9a099c87ad4403d4441f837d0bbc",
     "DESINSTALAR WEBGUARDIAN.bat": "1f7e167d818ba61dae20adb3397f106ec0c6e0d556aaa5ec85534d475e99d550",

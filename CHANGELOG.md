@@ -16,7 +16,11 @@ Cada versão é publicada em [Releases](https://github.com/LuizZanchetta/WebGuar
 ### Junto com o Defender
 - Nenhum dos dois desliga, restringe ou congela o Defender. O WebGuardian nunca congela os processos do antivírus nem o do Vigia, nem por engano.
 - A verificação extra de um programa isolado agora é feita pelo próprio Defender (MpCmdRun), que cuida do arquivo se achar ameaça.
-- **Controle Inteligente de Aplicativos (Smart App Control):** com ele ligado, como vem no Windows 11 novo, o Windows bloqueia o `WebGuardian.exe`, que é compilado no seu PC e não tem assinatura de empresa. Agora o WebGuardian coopera, **sem desligar nada**: não compila o app, e o painel abre no navegador, com um link de uso único. Os atalhos "WebGuardian" e o botão do Vigia passam a abrir assim. Se o app for bloqueado por outro motivo, o painel abre no navegador em 3 segundos.
+- **Controle Inteligente de Aplicativos (Smart App Control):** com ele ligado, como vem no Windows 11 novo, o Windows bloqueia o `WebGuardian.exe`, que é compilado no seu PC e não tem assinatura de empresa. Agora o WebGuardian coopera, **sem desligar nada**: não compila o app e abre **a mesma janela de aplicativo** (o motor do Microsoft Edge em modo app, com perfil próprio) por um lançador pelo PowerShell do Windows, que é permitido. Os atalhos "WebGuardian", o ícone perto do relógio e o botão do Vigia abrem assim. Se o app for bloqueado por outro motivo, abre pelo lançador em 3 segundos.
+
+### Um só aplicativo
+- O Vigia não tem mais atalho nem janela à parte no dia a dia. Os avisos dele saem pelo ícone do WebGuardian, e as perguntas "Foi você?" e os vereditos aparecem no **Resumo do painel**, na seção **Vigia**, com os botões Fui eu, Não fui eu e Não sei. **Fui eu** pede a confirmação do Windows, porque faz o Vigia parar de perguntar sobre aquilo.
+- O ícone do Vigia perto do relógio só aparece quando o WebGuardian está fora do ar. É a reserva: aí ele avisa e mostra a janela dele sozinho.
 
 ### Verificação rápida e completa
 - **A verificação agora é do próprio WebGuardian.** Ele abre cada arquivo e confere o conteúdo com a base de vírus do Microsoft Defender (ou do antivírus que estiver no lugar dele), pela interface do Windows feita para isso (AMSI). Não pede mais a verificação do Defender e não aproveita uma que o Defender já fez.

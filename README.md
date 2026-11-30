@@ -237,10 +237,11 @@ conferidos.
 - O resultado mostra o tempo e a versão da base usada.
 
 ### WebGuardian Vigia (vem junto)
-O **Vigia** é um companheiro que faz parte do WebGuardian. Ele é instalado, atualizado e
+O **Vigia** faz parte do WebGuardian: é **um aplicativo só**. Ele é instalado, atualizado e
 desinstalado junto, sempre na mesma versão, e funciona **100% local, sem rede nenhuma**.
-- Tem um ícone e uma janela próprios. Explica cada alerta do WebGuardian, pergunta "foi você?" e
-  responde perguntas.
+- Explica cada alerta do WebGuardian e pergunta "foi você?". As perguntas e os vereditos dele
+  aparecem no **Resumo do painel** (seção **Vigia**), e os avisos saem pelo ícone do WebGuardian.
+- O ícone e a janela próprios do Vigia só aparecem quando o WebGuardian está fora do ar.
 - **Se o WebGuardian falhar**, o Vigia religa o monitor; se ele não voltar ou for alterado, cobre
   com uma vigilância básica.
 - **Confere à parte:** depois de cada verificação do WebGuardian, e uma vez por dia, confere
@@ -364,8 +365,8 @@ repositório para avisar.
   suas senhas **usando outro aparelho** e rode a **verificação offline** do Defender.
 - O `WebGuardian.exe` é compilado no seu PC e **não tem assinatura digital** — é normal para
   um projeto pessoal. Com o **Controle Inteligente de Aplicativos** do Windows 11 ligado, o
-  Windows não deixa esse app abrir. O WebGuardian percebe, não compila o app e abre o painel
-  no navegador. Não é preciso desligar nada.
+  Windows não deixa esse app abrir. O WebGuardian percebe, não compila o app e abre a mesma
+  janela de aplicativo por um lançador. Não é preciso desligar nada.
 
 ---
 
