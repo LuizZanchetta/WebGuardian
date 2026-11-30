@@ -184,6 +184,13 @@ function Get-AlertasVigia {
     $l = Read-Json (Get-ArqVigia 'alertas.json')
     foreach ($a in @($l)) { if ($a) { [void]$script:Alertas.Add($a) } }
     if ($script:Alertas.Count) { $script:ProxIdAlerta = ([int]($script:Alertas | Measure-Object id -Maximum).Maximum) + 1 }
+    # Avisos que eu ainda não conhecia: confere de novo com os padrões desta versão (sem perguntar nada de novo)
+    foreach ($a in @($script:Alertas | Where-Object { $_.codigo -eq '?' })) {
+        $q = Get-Date; try { $q = [datetime]::ParseExact("$($a.quando)", 'yyyy-MM-dd HH:mm:ss', $null) } catch { }
+        $n = $null; try { $n = Get-AnaliseAlerta "$($a.nivel)" "$($a.msg)" $q } catch { }
+        if (-not $n -or $n.codigo -eq '?' -or $n.pergunta) { continue }
+        foreach ($c in 'codigo', 'titulo', 'explicacao', 'veredito', 'recomendacao') { $a.$c = $n.$c }
+    }
 }
 
 function Get-PausaAte {
@@ -667,6 +674,43 @@ function Get-AnaliseAlerta([string]$Nivel, [string]$Msg, [datetime]$Quando) {
     if ($Msg -match 'senha incorreta \(tentativa|BLOQUEADO apos 3 senhas') {
         return New-Analise -Titulo 'Senha do dono errada' -Veredito 'perguntar' -Explicacao $Msg -Pergunta 'Foi você tentando desinstalar ou reinstalar o WebGuardian?' -SeSim 'Ok.' `
             -SeNao 'Alguém tentou remover o WebGuardian. Troque a senha do Windows usando outro aparelho.' -VereditoNao 'grave'
+    }
+    # ---------- Mensagens novas da 2.2.0 ----------
+    if ($Msg -match 'Verificacao propria (rapida|completa)\b.*(NAO confiavel|NAO concluida)') {
+        return New-Analise -Codigo 'P13' -Titulo "Verificação $($Matches[1] -replace 'rapida', 'rápida') não terminou direito" -Veredito 'atencao' `
+            -Explicacao 'O WebGuardian não conseguiu conferir todos os arquivos com a base do antivírus, então não dá para dizer que está tudo limpo. Não quer dizer que achou vírus.' `
+            -Recomendacao 'Rode a verificação de novo pelo painel. Se repetir, confira se o Defender está ligado em Segurança do Windows. Eu também faço a minha conferência à parte.' -Acoes @('abrir-painel')
+    }
+    if ($Msg -match 'Verificacao propria (rapida|completa) .*encontrou (\d+) ameaca|Compactado com senha .*Ameaca dentro|dentro do compactado') {
+        return New-Analise -Codigo 'P14' -Titulo 'A verificação encontrou ameaça' -Veredito 'grave' -Explicacao $Msg `
+            -Recomendacao 'Abra o WebGuardian, aba Decisões: o arquivo já foi isolado. Apague a ameaça e rode a verificação completa.' -Acoes @('abrir-painel')
+    }
+    if ($Msg -match '^\[Agente\] Conferencia depois da verificacao') {
+        $txt = ($Msg -replace '^\[Agente\] Conferencia depois da verificacao \w+:\s*', '') -replace ' \| ', '; '
+        return New-Analise -Codigo 'P15' -Titulo 'O agente conferiu a verificação e pede atenção' -Veredito 'atencao' -Explicacao $txt `
+            -Recomendacao 'Veja cada ponto no painel. "Não terminou de verdade" pede rodar a verificação de novo; compactados com senha ficam na aba Antivírus.' -Acoes @('abrir-painel')
+    }
+    if ($Msg -match 'compactado\(s\) com senha|Ficaram compactados com senha') {
+        return New-Analise -Codigo 'P16' -Titulo 'Compactado com senha esperando a senha' -Veredito 'inofensivo' -Explicacao 'A verificação deixou por último os compactados com senha, porque só dá para conferir o que está dentro com a senha.' `
+            -Recomendacao 'Na aba Antivírus, em "Compactados com senha", use Conferir com senha (ou Tirar da lista, se não for seu).'
+    }
+    if ($Msg -match '^Vigia: .*(NAO e a copia oficial|guardada pelo WebGuardian nao confere)') {
+        return New-Analise -Codigo 'P17' -Titulo 'Vigia alterado' -Veredito 'grave' -Explicacao $Msg `
+            -Recomendacao 'O WebGuardian reinstalou a cópia oficial. Se acontecer de novo, rode a verificação completa e reinstale o WebGuardian pela versão oficial.' -Acoes @('abrir-painel')
+    }
+    if ($Msg -match '^Vigia: |^Vigia parado|Vigia NAO instalado') {
+        return New-Analise -Codigo 'P17' -Titulo 'O WebGuardian cuidou do Vigia' -Veredito 'inofensivo' -Explicacao $Msg `
+            -Recomendacao 'Nada a fazer se aconteceu numa atualização. Se repetir sem você ter mexido, avise.'
+    }
+    if ($Msg -match 'NAO foi congelado: e do antivirus ou do Vigia') {
+        return New-Analise -Codigo 'P18' -Titulo 'Antivírus protegido' -Veredito 'inofensivo' -Explicacao 'O WebGuardian quase congelou um processo do antivírus ou do Vigia e se segurou, como deve.' -Recomendacao 'Nada a fazer.'
+    }
+    if ($Msg -match 'Pedido de confirmacao recusado sem abrir janela|pedidos seguidos de acao sensivel') {
+        return New-Analise -Codigo 'P19' -Titulo 'Vários pedidos sem confirmação' -Veredito 'perguntar' -Explicacao $Msg -Pergunta 'Foi você que cancelou ou deixou várias confirmações do WebGuardian expirarem?' `
+            -SeSim 'Ok. Elas se cancelam sozinhas em 1 minuto se ninguém clicar.' -SeNao 'Algum programa pode estar pedindo ações ao painel sem parar. Não confirme nada que você não pediu e rode a verificação completa.' -VereditoNao 'grave'
+    }
+    if ($Msg -match 'WinRAR em .* sem a assinatura') {
+        return New-Analise -Codigo 'P19' -Titulo 'WinRAR sem a assinatura oficial' -Veredito 'atencao' -Explicacao $Msg -Recomendacao 'Reinstale o WinRAR baixando do site oficial (win-rar.com). Até lá, o WebGuardian não usa ele.'
     }
     return New-Analise -Codigo '?' -Titulo 'Alerta que eu ainda não conheço' -Veredito 'atencao' -Explicacao $Msg `
         -Recomendacao 'Confira no painel do WebGuardian. Se quiser uma análise mais funda, abra o Claude no cofre (/vigiar); lembre que o Claude usa a internet.' -Acoes @('abrir-painel')

@@ -1408,6 +1408,12 @@ function Complete-VarreduraAntivirus($v) {
 # ---------- Compactados com senha: conferidos por último, quando você digita a senha ----------
 $script:FilaSenha = New-Object System.Collections.ArrayList
 function Get-Protegidos { $l = @(); if (Test-Path $ArqProtegidos) { try { $j = Get-Content $ArqProtegidos -Raw -Encoding UTF8 | ConvertFrom-Json; $l = @($j) } catch { } }; return @($l | Where-Object { $_ }) }
+function Update-ProtegidosSumidos {
+    # Compactado que esperava a senha e não existe mais (apagado ou movido): sai da espera sozinho
+    $lista = @(Get-Protegidos); $mudou = $false
+    foreach ($p in $lista) { if ($p.estado -eq 'aguardando' -and -not (Test-Path -LiteralPath "$($p.arquivo)")) { $p.estado = 'sumiu'; $p.resultado = 'O arquivo nao existe mais (apagado ou movido).'; $mudou = $true } }
+    if ($mudou) { Save-Protegidos $lista }
+}
 function Save-Protegidos($Lista) { ConvertTo-Json -InputObject @($Lista) -Depth 4 | Set-Content $ArqProtegidos -Encoding UTF8 }
 function Add-ProtegidosVarredura($Itens, $v) {
     # Guarda os que esperam senha (sem repetir) e devolve os NOVOS desta verificação
@@ -2169,7 +2175,8 @@ function Get-TextoConfirmacao([string]$Acao, [string]$Id, $Valor = $null) {
             } }
         'esquecerCompactado' {
             $p = @(Get-Protegidos | Where-Object { "$($_.id)" -eq $Id }) | Select-Object -First 1
-            if ($p) { return "Tirar da lista este compactado com senha SEM conferir o que tem dentro?`n$($p.arquivo)" } }
+            # Só pede confirmação se ainda estava esperando a senha e o arquivo existe (já conferido ou sumido: sem perguntar)
+            if ($p -and $p.estado -eq 'aguardando' -and (Test-Path -LiteralPath "$($p.arquivo)")) { return "Tirar da lista este compactado com senha SEM conferir o que tem dentro?`n$($p.arquivo)" } }
     }
     return $null
 }
@@ -3680,7 +3687,8 @@ function Get-EstadoPainel {
         scan        = $scan
         varredura   = $varr
         vigia       = $(try { Get-Cacheado 'vigia' 4 { Get-EstadoVigiaPainel } } catch { $null })
-        compactadosSenha = @(Get-Protegidos | Select-Object -Last 20 | ForEach-Object { @{ id = [int]$_.id; arquivo = "$($_.arquivo)"; interno = "$($_.interno)"; estado = "$($_.estado)"; resultado = "$($_.resultado)"; quando = "$($_.quando)" } })
+        grafico     = $(try { Get-Cacheado 'grafico' 30 { Get-GraficoAlertas } } catch { @() })   # o cache já devolve a lista inteira
+        compactadosSenha = @((Get-Cacheado 'protSumidos' 30 { try { Update-ProtegidosSumidos } catch { }; $true }) | Out-Null; Get-Protegidos | Select-Object -Last 20 | ForEach-Object { @{ id = [int]$_.id; arquivo = "$($_.arquivo)"; interno = "$($_.interno)"; estado = "$($_.estado)"; resultado = "$($_.resultado)"; quando = "$($_.quando)" } })
         conferindoSenha = [bool]$script:TarefaSenha
         winrar      = [bool](Get-Cacheado 'winrar' 60 { Get-WinRarConfiavel })
         downloads   = @(Get-DownloadsPainel)
@@ -4114,8 +4122,27 @@ function Get-EstadoVigiaPainel {
     $r.perguntas = @($al | Where-Object { $_.pergunta -and -not $_.resposta } | Select-Object -Last 10 | ForEach-Object {
         @{ id = [int]$_.id; quando = "$($_.quando)"; titulo = "$($_.titulo)"; explicacao = "$($_.explicacao)"; pergunta = "$($_.pergunta)" } })
     $r.recentes = @($al | Where-Object { $_.resposta -ne 'historico' } | Select-Object -Last 6 | ForEach-Object {
-        @{ id = [int]$_.id; quando = "$($_.quando)"; titulo = "$($_.titulo)"; veredito = "$($_.veredito)"; resposta = "$($_.resposta)"; respostaTexto = "$($_.respostaTexto)"; recomendacao = "$($_.recomendacao)" } })
+        @{ id = [int]$_.id; quando = "$($_.quando)"; titulo = "$($_.titulo)"; veredito = "$($_.veredito)"; resposta = "$($_.resposta)"; respostaTexto = "$($_.respostaTexto)"; recomendacao = "$($_.recomendacao)"; msg = "$($_.msg)" } })
+    # Para o gráfico: quantos avisos o Vigia classificou em cada veredito nas últimas 24 h
+    $lim = (Get-Date).AddHours(-24).ToString('yyyy-MM-dd HH:mm:ss'); $cont = [ordered]@{ 'grave' = 0; 'atencao' = 0; 'perguntar' = 0; 'inofensivo' = 0; 'alarme-falso' = 0 }
+    foreach ($x in @($al | Where-Object { "$($_.quando)" -ge $lim })) { $k = "$($x.veredito)"; if ($cont.Contains($k)) { $cont[$k]++ } }
+    $r.contagem = $cont
     return $r
+}
+
+function Get-GraficoAlertas {
+    # Gráfico do Resumo: alertas por hora nas últimas 24 h (atenção = ALERTA; grave = CRITICO ou ISOLADO)
+    $agora = Get-Date; $ini = $agora.AddHours(-23).Date.AddHours($agora.AddHours(-23).Hour)
+    $horas = @(); for ($i = 0; $i -lt 24; $i++) { $horas += [ordered]@{ h = $ini.AddHours($i).ToString('HH'); dia = $ini.AddHours($i).ToString('yyyy-MM-dd HH'); atencao = 0; grave = 0 } }
+    $idx = @{}; for ($i = 0; $i -lt 24; $i++) { $idx[$horas[$i].dia] = $i }
+    if (Test-Path $ArqLog) {
+        foreach ($l in @(Get-Content $ArqLog -Tail 4000 -Encoding UTF8)) {
+            if ($l.Length -lt 22 -or $l -notmatch '^(\d{4}-\d\d-\d\d \d\d):\d\d:\d\d \[(ALERTA|CRITICO|ISOLADO)\]') { continue }
+            if (-not $idx.ContainsKey($Matches[1])) { continue }
+            if ($Matches[2] -eq 'ALERTA') { $horas[$idx[$Matches[1]]].atencao++ } else { $horas[$idx[$Matches[1]]].grave++ }
+        }
+    }
+    return @($horas | ForEach-Object { @{ h = $_.h; atencao = $_.atencao; grave = $_.grave } })
 }
 
 function Add-RespostaVigia([int]$Id, [string]$Resposta) {

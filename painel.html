@@ -121,6 +121,45 @@ kbd{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 
 .sec-t .end{margin-left:auto;display:flex;align-items:center;gap:8px}
 .empty{padding:32px 16px;color:var(--t3);font-size:14px}
 .scroll{overflow:auto}
+/* Resumos lado a lado (Resumo): altura fixa e rolagem própria, para não empurrar a página */
+.s5{grid-column:span 5}
+.scroll.curto{max-height:300px}
+.resumos .feed .ev{grid-template-columns:44px 8px minmax(0,1fr);padding:9px 16px}
+.resumos .feed .m{font-size:13px}
+.resumos .dls li{padding:10px 16px}
+.vg-sub{margin:0;padding:8px 16px 10px;font-size:12px;color:var(--t3);letter-spacing:.32px;border-bottom:1px solid var(--bd)}
+.feed .ev .q{display:block;margin-top:2px;font:400 12px/1.4 var(--mono);color:var(--t3);word-break:break-word}
+/* Perguntas do Vigia: texto em cima, os três botões embaixo */
+.perg{list-style:none;margin:0;padding:0}
+.perg li{padding:12px 16px;border-bottom:1px solid var(--bd);background:var(--yel-bg)}
+.perg .nm{font-size:14px;font-weight:600;color:var(--t1)}
+.perg .sub{display:block;margin-top:2px;font-size:12px;color:var(--t2)}
+.perg .bts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.perg .bts .btn{min-height:32px;padding:6px 12px;font-size:13px}
+/* Compactados com senha (aba Antivírus): nome e detalhe à esquerda, estado e botões à direita */
+#senhas li{grid-template-columns:minmax(0,1fr) auto}
+#senhas .r{display:flex;align-items:center;gap:8px;grid-row:1/span 2;grid-column:2}
+#senhas .r .btn{min-height:32px;padding:6px 12px;font-size:13px}
+/* Gráficos (SVG desenhado pelo painel; cores do próprio tema) */
+.chart{padding:12px 16px 14px}
+.chart svg{display:block;width:100%;height:auto;overflow:visible}
+.chart .eixo{font:400 11px var(--mono);fill:var(--t3)}
+.chart .grade{stroke:var(--bd);stroke-width:1}
+.chart .b-warn{fill:var(--yel)} .chart .b-bad{fill:var(--red)} .chart .b-ok{fill:var(--grn)} .chart .b-neu{fill:var(--t4)}
+.chart .vazio{font-size:13px;color:var(--t3);padding:24px 0}
+.chart .hb{display:grid;grid-template-columns:118px minmax(0,1fr) 28px;gap:8px 10px;align-items:center;font-size:13px;color:var(--t2)}
+.chart .hb .tr{height:10px;background:var(--l2);position:relative}
+.chart .hb .tr i{position:absolute;left:0;top:0;bottom:0;display:block}
+.chart .hb .n{text-align:right;font-variant-numeric:tabular-nums;color:var(--t1)}
+.leg{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--t3)}
+.leg .sw{display:inline-block;width:10px;height:10px;margin-left:8px} .leg .sw.warn{background:var(--yel)} .leg .sw.bad{background:var(--red)}
+/* Agente: conversa numa metade, resumo em blocos na outra */
+.ag-duo{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.ag-duo > section{background:var(--l1);min-width:0}
+.ag-duo > section + section{border-left:1px solid var(--bd)}
+.ag-blocos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;background:var(--bd)}
+.ag-blocos .metric{min-height:104px}
+@media (max-width:1200px){ .s5{grid-column:span 16} .ag-duo{grid-template-columns:minmax(0,1fr)} .ag-duo > section + section{border-left:0;border-top:1px solid var(--bd)} }
 .view{display:none}
 .view.on{display:block;animation:in 110ms var(--ease-in)}
 @keyframes in{from{opacity:0}}
@@ -672,30 +711,7 @@ body.fab-on .toast{bottom:116px}
 
   <!-- ============================ RESUMO ============================ -->
   <div class="view" id="v-resumo" data-aba="resumo">
-    <div class="g">
-      <section class="s10 posture" id="state-panel" aria-labelledby="estado">
-        <div class="state" id="state">
-          <div class="sq" id="state-ic"><svg class="i"><use href="#i-shield"/></svg></div>
-          <div>
-            <div class="p-kicker"><span id="state-badge" class="badge">Verificando</span><span id="state-when"></span></div>
-            <h1 id="estado">Lendo o estado deste computador</h1>
-            <p id="lead">O WebGuardian é uma camada extra junto ao seu antivírus: vigia logons, programas, serviços e a rede, e isola o que parece invasão até você decidir.</p>
-            <a class="ag-line" id="ag-line" href="#agente" hidden><svg class="i"><use href="#i-agent"/></svg><span id="ag-line-t"></span></a>
-          </div>
-          <div class="acts">
-            <button class="btn primary" id="b-main" data-acao="scanRapido"><svg class="i"><use href="#i-scan"/></svg>Fazer verificação rápida</button>
-            <a class="btn" href="#atividade">Ver atividade<svg class="i"><use href="#i-chev"/></svg></a>
-          </div>
-        </div>
-      </section>
-      <div class="s6 kpis">
-        <a class="metric" href="#atividade"><div class="lab"><svg class="i"><use href="#i-pulse"/></svg>WebGuardian<svg class="i go"><use href="#i-chev"/></svg></div><div class="val" id="k1">—</div><div class="mfoot" id="k1f"></div></a>
-        <a class="metric" href="#defender"><div class="lab"><svg class="i"><use href="#i-shield"/></svg>Antivírus<svg class="i go"><use href="#i-chev"/></svg></div><div class="val" id="k2">—</div><div class="mfoot" id="k2f"></div></a>
-        <a class="metric" href="#conexoes"><div class="lab"><svg class="i"><use href="#i-globe"/></svg>Conexões externas<svg class="i go"><use href="#i-chev"/></svg></div><div class="val" id="k3">—</div><div class="mfoot" id="k3f"></div></a>
-        <a class="metric" href="#decisoes"><div class="lab"><svg class="i"><use href="#i-inbox"/></svg>Aguardando você<svg class="i go"><use href="#i-chev"/></svg></div><div class="val" id="k4">—</div><div class="mfoot" id="k4f"></div></a>
-      </div>
-    </div>
-
+    <!-- Camadas e ações de emergência no topo: prontas para usar -->
     <div class="g">
       <section class="s10" aria-labelledby="h-cam">
         <div class="sec-t"><h2 id="h-cam">Camadas de proteção</h2><span class="sub" id="cam-r"></span></div>
@@ -741,23 +757,58 @@ body.fab-on .toast{bottom:116px}
     </div>
 
     <div class="g">
-      <section class="s10" aria-labelledby="h-rec">
-        <div class="sec-t"><h2 id="h-rec">Acessos e alertas</h2><span class="badge" id="n-rec">0</span><span class="sub">desde que o PC ligou</span>
-          <span class="end"><a class="btn ghost" href="#atividade">Ver toda a atividade</a></span></div>
-        <ul class="feed" id="recentes"></ul>
+      <section class="s10 posture" id="state-panel" aria-labelledby="estado">
+        <div class="state" id="state">
+          <div class="sq" id="state-ic"><svg class="i"><use href="#i-shield"/></svg></div>
+          <div>
+            <div class="p-kicker"><span id="state-badge" class="badge">Verificando</span><span id="state-when"></span></div>
+            <h1 id="estado">Lendo o estado deste computador</h1>
+            <p id="lead">O WebGuardian é uma camada extra junto ao seu antivírus: vigia logons, programas, serviços e a rede, e isola o que parece invasão até você decidir.</p>
+            <a class="ag-line" id="ag-line" href="#agente" hidden><svg class="i"><use href="#i-agent"/></svg><span id="ag-line-t"></span></a>
+          </div>
+          <div class="acts">
+            <button class="btn primary" id="b-main" data-acao="scanRapido"><svg class="i"><use href="#i-scan"/></svg>Fazer verificação rápida</button>
+            <a class="btn" href="#atividade">Ver atividade<svg class="i"><use href="#i-chev"/></svg></a>
+          </div>
+        </div>
       </section>
-      <section class="s6" aria-labelledby="h-dlr">
-        <div class="sec-t"><h2 id="h-dlr">Downloads verificados</h2><span class="end"><a class="btn ghost" href="#defender">Ver todos</a></span></div>
-        <ul class="dls" id="dl-resumo"></ul>
+      <div class="s6 kpis">
+        <a class="metric" href="#atividade"><div class="lab"><svg class="i"><use href="#i-pulse"/></svg>WebGuardian<svg class="i go"><use href="#i-chev"/></svg></div><div class="val" id="k1">—</div><div class="mfoot" id="k1f"></div></a>
+        <a class="metric" href="#defender"><div class="lab"><svg class="i"><use href="#i-shield"/></svg>Antivírus<svg class="i go"><use href="#i-chev"/></svg></div><div class="val" id="k2">—</div><div class="mfoot" id="k2f"></div></a>
+        <a class="metric" href="#conexoes"><div class="lab"><svg class="i"><use href="#i-globe"/></svg>Conexões externas<svg class="i go"><use href="#i-chev"/></svg></div><div class="val" id="k3">—</div><div class="mfoot" id="k3f"></div></a>
+        <a class="metric" href="#decisoes"><div class="lab"><svg class="i"><use href="#i-inbox"/></svg>Aguardando você<svg class="i go"><use href="#i-chev"/></svg></div><div class="val" id="k4">—</div><div class="mfoot" id="k4f"></div></a>
+      </div>
+    </div>
+
+
+    <!-- Resumos lado a lado, compactos: só o que é suspeito ou pede você -->
+    <div class="g resumos">
+      <section class="s6" aria-labelledby="h-rec">
+        <div class="sec-t"><h2 id="h-rec">Suspeitas e alertas</h2><span class="badge" id="n-rec">0</span>
+          <span class="end"><a class="btn ghost" href="#atividade">Atividade</a></span></div>
+        <div class="scroll curto"><ul class="feed" id="recentes"></ul></div>
+      </section>
+      <section class="s5" aria-labelledby="h-vigia" id="sec-vigia">
+        <div class="sec-t"><h2 id="h-vigia">Vigia</h2><span class="badge" id="n-vigia">0</span></div>
+        <p class="vg-sub" id="vigia-sub">Parte do WebGuardian: confere por conta própria e cobre se o monitor falhar.</p>
+        <div class="scroll curto"><ul class="perg" id="vigia-perg"></ul><ul class="feed" id="vigia-rec"></ul></div>
+      </section>
+      <section class="s5" aria-labelledby="h-dlr">
+        <div class="sec-t"><h2 id="h-dlr">Downloads</h2><span class="end"><a class="btn ghost" href="#defender">Ver todos</a></span></div>
+        <div class="scroll curto"><ul class="dls" id="dl-resumo"></ul></div>
       </section>
     </div>
 
-    <div class="g" id="g-vigia" style="display:none">
-      <section class="s16" aria-labelledby="h-vigia">
-        <div class="sec-t"><h2 id="h-vigia">Vigia</h2><span class="badge" id="n-vigia">0</span>
-          <span class="sub" id="vigia-sub">Parte do WebGuardian: confere por conta própria e cobre se o monitor falhar. Só neste PC, sem internet.</span></div>
-        <ul class="threats" id="vigia-perg"></ul>
-        <ul class="feed" id="vigia-rec"></ul>
+    <!-- Gráficos -->
+    <div class="g">
+      <section class="s10" aria-labelledby="h-gr1">
+        <div class="sec-t"><h2 id="h-gr1">Alertas nas últimas 24 horas</h2><span class="sub" id="gr1-sub"></span>
+          <span class="end leg"><i class="sw warn"></i>Atenção <i class="sw bad"></i>Grave</span></div>
+        <div class="chart" id="gr-alertas" role="img" aria-label="Alertas por hora nas últimas 24 horas"></div>
+      </section>
+      <section class="s6" aria-labelledby="h-gr2">
+        <div class="sec-t"><h2 id="h-gr2">O que o Vigia concluiu</h2><span class="sub">últimas 24 h</span></div>
+        <div class="chart" id="gr-vigia" role="img" aria-label="Avisos classificados pelo Vigia nas últimas 24 horas"></div>
       </section>
     </div>
   </div>
@@ -860,8 +911,8 @@ body.fab-on .toast{bottom:116px}
       </div></div>
 
       <div class="ag-pane" data-sub="conversa">
-        <div class="g"><section class="s16" aria-labelledby="h-chat">
-          <div class="sec-t"><h2 id="h-chat">Conversa com o agente</h2><span class="sub">Responde com base nos registros do WebGuardian deste PC</span>
+        <div class="g"><div class="s16 ag-duo"><section aria-labelledby="h-chat">
+          <div class="sec-t"><h2 id="h-chat">Conversa com o agente</h2><span class="sub">Só neste PC, sem internet</span>
             <span class="end"><button class="btn ghost" type="button" id="b-limpar-chat">Nova conversa</button></span></div>
           <div class="chat">
             <div class="msgs" id="msgs" aria-live="polite"></div>
@@ -875,7 +926,19 @@ body.fab-on .toast{bottom:116px}
               </form>
             </div>
           </div>
-        </section></div>
+        </section>
+        <section aria-labelledby="h-agres">
+          <div class="sec-t"><h2 id="h-agres">Resumo agora</h2><span class="end"><a class="btn ghost" href="#resumo">Ir ao Resumo</a></span></div>
+          <div class="ag-blocos">
+            <a class="metric" href="#atividade"><div class="lab"><svg class="i"><use href="#i-pulse"/></svg>WebGuardian</div><div class="val" id="ak1">—</div><div class="mfoot" id="ak1f"></div></a>
+            <a class="metric" href="#defender"><div class="lab"><svg class="i"><use href="#i-shield"/></svg>Antivírus</div><div class="val" id="ak2">—</div><div class="mfoot" id="ak2f"></div></a>
+            <a class="metric" href="#conexoes"><div class="lab"><svg class="i"><use href="#i-globe"/></svg>Conexões externas</div><div class="val" id="ak3">—</div><div class="mfoot" id="ak3f"></div></a>
+            <a class="metric" href="#decisoes"><div class="lab"><svg class="i"><use href="#i-inbox"/></svg>Aguardando você</div><div class="val" id="ak4">—</div><div class="mfoot" id="ak4f"></div></a>
+            <a class="metric" href="#resumo"><div class="lab"><svg class="i"><use href="#i-alert"/></svg>Alertas em 24 h</div><div class="val" id="ak5">—</div><div class="mfoot" id="ak5f"></div></a>
+            <a class="metric" href="#resumo"><div class="lab"><svg class="i"><use href="#i-shield-ok"/></svg>Vigia</div><div class="val" id="ak6">—</div><div class="mfoot" id="ak6f"></div></a>
+          </div>
+          <div class="chart" id="ag-gr" role="img" aria-label="Alertas por hora nas últimas 24 horas"></div>
+        </section></div></div>
       </div>
 
       <div class="ag-pane" data-sub="acoes" hidden>
@@ -1031,6 +1094,41 @@ function badge(txt, tom, ponto) { const b = el('span', 'badge' + (tom ? ' ' + to
 function td(txt, cls) { return el('td', cls, txt); }
 function emptyRow(tb, cols, txt) { const tr = el('tr','tbl-empty'), c = td(txt); c.colSpan = cols; tr.append(c); tb.append(tr); }
 function foot(id, tom, txt) { const f = $(id); f.replaceChildren(el('span','dot ' + (tom || '')), el('span', null, txt)); }
+
+// ---------------- Gráficos (SVG feito aqui; nada vem da internet) ----------------
+const SVGNS = 'http://www.w3.org/2000/svg';
+function sv(tag, at) { const e = document.createElementNS(SVGNS, tag); for (const k in at) e.setAttribute(k, at[k]); return e; }
+function desenharBarras(box, horas, alt) {
+  // Barras por hora (24 colunas), empilhadas: atenção (amarelo) e grave (vermelho)
+  if (!box) return;
+  const W = 720, H = alt || 150, base = H - 20, topo = 8, n = Math.max(1, horas.length), bw = W / n;
+  const max = Math.max(1, ...horas.map(x => (+x.atencao || 0) + (+x.grave || 0)));
+  const svg = sv('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' });
+  svg.append(sv('line', { class: 'grade', x1: 0, x2: W, y1: base, y2: base }));
+  if (max > 1) { const ym = base - (base - topo); svg.append(sv('line', { class: 'grade', x1: 0, x2: W, y1: ym, y2: ym, 'stroke-dasharray': '3 4' })); const tm = sv('text', { class: 'eixo', x: 2, y: ym - 3 }); tm.textContent = String(max); svg.append(tm); }
+  horas.forEach((x, i) => {
+    const a = +x.atencao || 0, g = +x.grave || 0, x0 = i * bw + bw * 0.18, w = bw * 0.64;
+    const ha = (a / max) * (base - topo), hg = (g / max) * (base - topo);
+    if (a) svg.append(sv('rect', { class: 'b-warn', x: x0, y: base - ha, width: w, height: ha }));
+    if (g) svg.append(sv('rect', { class: 'b-bad', x: x0, y: base - ha - hg, width: w, height: hg }));
+    if (a || g) { const tt = sv('title', {}); tt.textContent = `${x.h}h: ${a} de atenção, ${g} grave(s)`; svg.lastChild.append(tt); }
+    if (i % 3 === 0 || i === n - 1) { const t = sv('text', { class: 'eixo', x: i * bw + bw / 2, y: H - 4, 'text-anchor': 'middle' }); t.textContent = x.h + 'h'; svg.append(t); }
+  });
+  box.replaceChildren(svg);
+  if (!horas.some(x => +x.atencao || +x.grave)) box.append(el('div', 'vazio', 'Nenhum alerta nas últimas 24 horas.'));
+}
+function desenharHBarras(box, itens) {
+  // Barras horizontais: [rótulo, quantidade, classe da cor]
+  if (!box) return;
+  const max = Math.max(1, ...itens.map(x => +x[1] || 0)), g = el('div', 'hb');
+  for (const [rot, n, cls] of itens) {
+    const tr = el('span', 'tr'), i = el('i', cls); i.style.width = (((+n || 0) / max) * 100) + '%';
+    i.style.background = cls === 'b-bad' ? 'var(--red)' : cls === 'b-warn' ? 'var(--yel)' : cls === 'b-ok' ? 'var(--grn)' : 'var(--t4)';
+    tr.append(i); g.append(el('span', null, rot), tr, el('span', 'n', String(+n || 0)));
+  }
+  box.replaceChildren(g);
+  if (!itens.some(x => +x[1])) box.append(el('div', 'vazio', 'O Vigia não classificou nenhum aviso nas últimas 24 horas.'));
+}
 
 // datas: "AAAA-MM-DD HH:MM(:SS)" (log e quarentena) ou "DD/MM/AAAA HH:MM" (Defender)
 function data(s) {
@@ -1277,34 +1375,46 @@ function render(s) {
 
   // Vigia (parte do WebGuardian): situação, perguntas "Foi você?" e os últimos vereditos dele
   const vg = s.vigia;
-  $('g-vigia').style.display = vg && vg.instalado ? '' : 'none';
+  if (!vg || !vg.instalado) {   // o bloco fica no lugar (a linha não fica com buraco) e explica
+    $('vigia-sub').textContent = 'O Vigia ainda não está instalado neste PC. Ele vem junto com o WebGuardian 2.2 ou mais novo.';
+    $('vigia-perg').replaceChildren(); $('vigia-rec').replaceChildren(); $('n-vigia').textContent = '0';
+    $('ak6').textContent = 'Não instalado'; foot('ak6f', 'warn', 'Vem junto com o WebGuardian 2.2');
+  }
+  const VER_VG = { 'alarme-falso':['Alarme falso','ok'], inofensivo:['Inofensivo','ok'], atencao:['Atenção','warn'], grave:['GRAVE','bad'], perguntar:['Preciso de você','warn'] };
   if (vg && vg.instalado) {
     const MODO_VG = { acompanhando:'acompanhando o WebGuardian', aguardando:'esperando o WebGuardian terminar de atualizar', religando:'religando o monitor', cobrindo:'COBRINDO: o monitor está fora do ar', pausado:'em pausa', iniciando:'começando' };
     const perg = list(vg.perguntas);
-    $('n-vigia').textContent = String(perg.length);
-    const partes = [vg.estado === 'ok' ? 'Vigia oficial, ' + (MODO_VG[vg.modo] || 'rodando') : acentuar(vg.detalhe || '')];
-    if (vg.ultimaConferencia) partes.push('última conferência à parte: ' + curta(vg.ultimaConferencia));
+    $('n-vigia').textContent = String(perg.length); $('n-vigia').className = 'badge' + (perg.length ? ' warn' : '');
+    const partes = [vg.estado === 'ok' ? 'Oficial, ' + (MODO_VG[vg.modo] || 'rodando') : acentuar(vg.detalhe || '')];
+    if (vg.ultimaConferencia) partes.push('conferência à parte: ' + curta(vg.ultimaConferencia));
     $('vigia-sub').textContent = partes.filter(Boolean).join(' · ');
+    // Perguntas "Foi você?": a pergunta, o aviso que a gerou e os três botões
     const ulP = $('vigia-perg'); ulP.replaceChildren();
     for (const p of perg) {
-      const li = el('li'), meio = el('div');
-      meio.append(el('div', 'nm', p.pergunta), el('span', 'sub', [p.titulo, p.explicacao].filter(Boolean).join(' · ')));
-      const r = el('div', 'r');
+      const li = el('li'), bts = el('div', 'bts');
       for (const [rot, val, cls] of [['Fui eu','sim','btn'], ['Não fui eu','nao','btn danger'], ['Não sei','naosei','btn ghost']]) {
-        const b = el('button', cls, rot); b.dataset.acao = 'vigiaResposta'; b.dataset.id = String(p.id); b.dataset.valor = val; r.append(b);
+        const b = el('button', cls, rot); b.type = 'button'; b.dataset.acao = 'vigiaResposta'; b.dataset.id = String(p.id); b.dataset.valor = val; bts.append(b);
       }
-      li.append(el('span', 'di warn', ''), meio, r); ulP.append(li);
+      li.append(el('div', 'nm', p.pergunta), el('span', 'sub', [p.titulo, p.explicacao].filter(Boolean).join(' · ')), bts); ulP.append(li);
     }
-    const VER_VG = { 'alarme-falso':['Alarme falso','ok'], inofensivo:['Inofensivo','ok'], atencao:['Atenção','warn'], grave:['GRAVE','bad'], perguntar:['Preciso de você','warn'] };
+    // Vereditos recentes no mesmo formato da lista de alertas, com o aviso original do WebGuardian embaixo
     const ulR = $('vigia-rec'); ulR.replaceChildren();
     for (const x of list(vg.recentes).slice().reverse()) {
       const [rot, tom] = VER_VG[x.veredito] || ['—', ''];
-      const li = el('li'), meio = el('div');
-      meio.append(el('div', 'nm', x.titulo || '—'), el('span', 'sub', acentuar(x.respostaTexto || x.recomendacao || '')));
-      const r = el('div', 'r'), t = el('time', null, rel(x.quando)); t.title = curta(x.quando);
-      r.append(badge(rot, tom), t); li.append(meio, r); ulR.append(li);
+      const dt = data(x.quando), li = el('li', 'ev'), t = el('time', null, dt ? (dia(dt) === 'Hoje' ? hhmm(dt) : dia(dt)) : ''); t.title = curta(x.quando);
+      const m = el('span', 'm hot'); m.append(rot + ': ' + (x.titulo || '—'));
+      const det = x.respostaTexto || x.recomendacao; if (det) m.append(el('span', 'q', acentuar(det)));
+      if (x.msg) m.append(el('span', 'q', 'Aviso do WebGuardian: ' + acentuar(x.msg).replace(/^\[\w+\] /, '')));
+      li.append(t, el('span', 'dot ' + tom), m); ulR.append(li);
     }
+    if (!perg.length && !list(vg.recentes).length) ulR.append(el('li', 'empty', 'Nenhum aviso do WebGuardian para explicar agora.'));
+    const pend = perg.length, grav = list(vg.recentes).filter(x => x.veredito === 'grave').length;
+    $('ak6').textContent = vg.estado === 'ok' ? (pend ? plural(pend, 'pergunta', 'perguntas') : 'Ok') : 'Atenção';
+    foot('ak6f', vg.estado !== 'ok' || grav ? 'bad' : pend ? 'warn' : 'ok', vg.estado === 'ok' ? (MODO_VG[vg.modo] || 'rodando') : acentuar(vg.detalhe || ''));
   }
+  // Gráfico do Vigia: quantos avisos ele classificou em cada veredito (24 h)
+  const ct = (vg && vg.contagem) || {};
+  desenharHBarras($('gr-vigia'), [['GRAVE', ct.grave, 'b-bad'], ['Atenção', ct.atencao, 'b-warn'], ['Preciso de você', ct.perguntar, 'b-warn'], ['Inofensivo', ct.inofensivo, 'b-ok'], ['Alarme falso', ct['alarme-falso'], 'b-neu']]);
 
   // Compactados com senha: ficaram por último; "Conferir com senha" abre a janela do Windows para digitar a senha
   const cs = list(s.compactadosSenha), csPend = cs.filter(x => x.estado === 'aguardando');
@@ -1319,11 +1429,11 @@ function render(s) {
     meio.append(nm, el('span', 'sub', [x.interno ? 'dentro: ' + x.interno : '', acentuar(x.resultado)].filter(Boolean).join(' · ') || x.arquivo));
     const r = el('div', 'r'); r.append(badge(rot, tom));
     if (x.estado === 'aguardando') {
-      const b1 = el('button', 'btn', s.conferindoSenha ? 'Conferindo…' : 'Conferir com senha'); b1.dataset.acao = 'senhaCompactado'; b1.dataset.id = String(x.id); b1.disabled = !s.winrar || !!s.conferindoSenha;
-      const b2 = el('button', 'btn ghost', 'Tirar da lista'); b2.dataset.acao = 'esquecerCompactado'; b2.dataset.id = String(x.id);
-      r.append(b1, b2);
+      const b1 = el('button', 'btn', s.conferindoSenha ? 'Conferindo…' : 'Conferir com senha'); b1.type = 'button'; b1.dataset.acao = 'senhaCompactado'; b1.dataset.id = String(x.id); b1.disabled = !s.winrar || !!s.conferindoSenha;
+      r.append(b1);
     }
-    li.append(el('span', 'di ' + tom, ''), meio, r); ulS.append(li);
+    const b2 = el('button', 'btn ghost', 'Tirar da lista'); b2.type = 'button'; b2.dataset.acao = 'esquecerCompactado'; b2.dataset.id = String(x.id); r.append(b2);
+    li.append(meio, r); ulS.append(li);
   }
 
   // Downloads verificados
@@ -1346,9 +1456,10 @@ function render(s) {
 
   renderFila(pend);
 
-  // Resumo: últimos alertas (só o que importa: isolamentos, alertas e eventos críticos)
-  const ehEntrada = l => /^\[Entrada\]/.test(l.msg || '');
-  const rec = $('recentes'), imp = list(s.log).filter(l => /ISOLADO|CRITICO|ALERTA/.test(l.nivel) || ehEntrada(l)).slice(0, 8);
+  // Resumo: SÓ o que é suspeito ou potencialmente perigoso (alertas, críticos e isolamentos). Entradas normais,
+  // ações permitidas e registros de rotina ficam na aba Atividade.
+  const ehEntrada = l => /^\[Entrada\]/.test(l.msg || '');   // (usado também na aba Atividade)
+  const rec = $('recentes'), imp = list(s.log).filter(l => /ISOLADO|CRITICO|ALERTA/.test(l.nivel)).slice(0, 12);
   rec.replaceChildren(); $('n-rec').textContent = imp.length; $('n-rec').className = 'badge' + (imp.some(l => /ISOLADO|CRITICO/.test(l.nivel)) ? ' bad' : imp.length ? ' warn' : '');
   for (const l of imp) {
     const dt = data(l.quando), li = el('li','ev'), t = el('time', null, dt ? (dia(dt) === 'Hoje' ? hhmm(dt) : dia(dt)) : '');
@@ -1356,7 +1467,15 @@ function render(s) {
     li.append(t, el('span','dot ' + tomL), el('span','m hot', acentuar(l.msg).replace(/^\[Entrada\] /, 'Acesso: '))); rec.append(li);
   }
   $('n-rec').className = 'badge' + (imp.some(l => /ISOLADO|CRITICO/.test(l.nivel)) ? ' bad' : imp.some(l => l.nivel === 'ALERTA') ? ' warn' : '');
-  if (!imp.length) rec.append(el('li','empty','Nenhum acesso ou alerta nesta sessão. Os registros de rotina ficam na aba Atividade.'));
+  if (!imp.length) rec.append(el('li','empty','Nada suspeito nesta sessão. Entradas e registros de rotina ficam na aba Atividade.'));
+
+  // Gráfico: alertas por hora nas últimas 24 h (barras empilhadas: atenção embaixo, grave em cima)
+  const gr = list(s.grafico).flat(), totA = gr.reduce((a, x) => a + (+x.atencao || 0) + (+x.grave || 0), 0);
+  desenharBarras($('gr-alertas'), gr, 150); desenharBarras($('ag-gr'), gr, 110);
+  $('gr1-sub').textContent = totA ? plural(totA, 'alerta', 'alertas') : 'nenhum alerta';
+  $('ak5').textContent = String(totA); foot('ak5f', totA ? (gr.some(x => +x.grave) ? 'bad' : 'warn') : 'ok', totA ? 'Veja os detalhes no Resumo' : 'Nada suspeito');
+  // Resumo em blocos ao lado da conversa do agente: os mesmos números do Resumo
+  for (const n of [1, 2, 3, 4]) { $('ak' + n).textContent = $('k' + n).textContent; $('ak' + n + 'f').replaceChildren(...[...$('k' + n + 'f').childNodes].map(x => x.cloneNode(true))); }
 
   // Atividade, agrupada por dia
   const lg = $('log'), logs = list(s.log); lg.replaceChildren(); let diaAtual = '';

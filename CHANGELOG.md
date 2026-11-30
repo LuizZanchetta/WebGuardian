@@ -21,6 +21,14 @@ Cada versão é publicada em [Releases](https://github.com/LuizZanchetta/WebGuar
 ### Um só aplicativo
 - O Vigia não tem mais atalho nem janela à parte no dia a dia. Os avisos dele saem pelo ícone do WebGuardian, e as perguntas "Foi você?" e os vereditos aparecem no **Resumo do painel**, na seção **Vigia**, com os botões Fui eu, Não fui eu e Não sei. **Fui eu** pede a confirmação do Windows, porque faz o Vigia parar de perguntar sobre aquilo.
 - O ícone do Vigia perto do relógio só aparece quando o WebGuardian está fora do ar. É a reserva: aí ele avisa e mostra a janela dele sozinho.
+- O Vigia reconhece as mensagens novas da 2.2.0 (verificação que não terminou, conferência do agente, compactados com senha, o WebGuardian cuidando do Vigia) e reclassifica os avisos antigos que tinha marcado como "não conheço". Cada veredito no painel mostra também o aviso original do WebGuardian.
+
+### Painel
+- **Camadas de proteção e Ações de emergência no topo** do Resumo, prontas para usar.
+- **Suspeitas e alertas, Vigia e Downloads lado a lado**, em blocos compactos com rolagem própria. O Resumo mostra **só o que é suspeito ou potencialmente perigoso**; entradas normais e ações permitidas ficam na aba Atividade.
+- **Gráficos:** alertas por hora nas últimas 24 h (atenção e grave) e o que o Vigia concluiu nas últimas 24 h.
+- **Agente:** a conversa ocupa metade da tela, e a outra metade traz um resumo em blocos (WebGuardian, antivírus, conexões, decisões, alertas em 24 h, Vigia) com o gráfico.
+- Compactados com senha cujo arquivo não existe mais saem da espera sozinhos e podem ser tirados da lista sem confirmação.
 
 ### Verificação rápida e completa
 - **A verificação agora é do próprio WebGuardian.** Ele abre cada arquivo e confere o conteúdo com a base de vírus do Microsoft Defender (ou do antivírus que estiver no lugar dele), pela interface do Windows feita para isso (AMSI). Não pede mais a verificação do Defender e não aproveita uma que o Defender já fez.
