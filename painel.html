@@ -725,7 +725,7 @@ body.fab-on .toast{bottom:116px}
             <span class="keys"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>D</kbd></span></button>
           <button class="eb" data-acao="scanRapido">
             <span class="ei"><svg class="i"><use href="#i-scan"/></svg></span>
-            <span class="et"><b>Verificação rápida</b><small id="e-scan-s">Defender procura ameaças agora</small></span>
+            <span class="et"><b>Verificação rápida</b><small id="e-scan-s">O WebGuardian confere cada arquivo com a base do Defender</small></span>
             <span class="keys"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>V</kbd></span></button>
           <button class="eb" data-acao="scanOffline">
             <span class="ei"><svg class="i"><use href="#i-rocket"/></svg></span>
@@ -804,6 +804,11 @@ body.fab-on .toast{bottom:116px}
         <div class="sec-t"><h2 id="h-amea">Ameaças detectadas</h2><span class="badge" id="n-amea">0</span>
           <span class="end"><button class="btn ghost" data-acao="limparAmeacas" id="b-limpar-amea">Limpar lista</button></span></div>
         <div class="scroll" style="max-height:520px"><ul class="threats" id="ameacas"></ul></div>
+      </section>
+      <section class="s16" aria-labelledby="h-senha" id="sec-senha" style="display:none">
+        <div class="sec-t"><h2 id="h-senha">Compactados com senha</h2><span class="badge" id="n-senha">0</span>
+          <span class="sub" id="senha-sub">A verificação deixa estes por último. Digite a senha numa janela do Windows para o WebGuardian conferir o que tem dentro.</span></div>
+        <ul class="threats" id="senhas"></ul>
       </section>
       <section class="s16" aria-labelledby="h-dl">
         <div class="sec-t"><h2 id="h-dl">Downloads verificados</h2><span class="badge" id="n-dl">0</span>
@@ -1239,8 +1244,8 @@ function render(s) {
     const nomeTipo = vr.tipo === 'completa' ? 'completa' : 'rápida';
     sc.className = 'alert info'; $('scan-spin').style.display = '';
     $('scan-txt').textContent = vr.motor
-      // feita pelo antivírus ativo (Avast etc.) a pedido do WebGuardian: contagem real de arquivos
-      ? 'Verificação ' + nomeTipo + (vr.auto ? ' automática' : '') + ' pelo ' + vr.motor + ' · ' + (vr.listando ? 'listando arquivos…'
+      // verificação PRÓPRIA do WebGuardian com a base do antivírus ativo (Defender ou outro): contagem real de arquivos
+      ? 'Verificação ' + nomeTipo + (vr.auto ? ' automática' : '') + ' do WebGuardian · base do ' + vr.motor + ' · ' + (vr.listando ? 'listando arquivos…'
           : vr.feitos + ' de ' + vr.total + ' arquivos' + (vr.restante ? ' · faltam cerca de ' + minutos(vr.restante) : ''))
       : 'Verificação ' + nomeTipo + (vr.auto ? ' automática' : '') + ' do Defender' + (vr.finalizando ? ' · finalizando…' : ' · faltam cerca de ' + minutos(vr.restante)) + ' · estimado pela ' + acentuar(vr.base);
     $('scan-pct').textContent = vr.pct + '%'; $('scan-bar').style.width = vr.pct + '%';
@@ -1258,7 +1263,27 @@ function render(s) {
   } else sc.style.display = 'none';
   const varrendo = !!(vr && vr.ativo);
   document.querySelectorAll('[data-acao="scanRapido"],[data-acao="scanCompleto"]').forEach(b => { b.disabled = varrendo; });
-  $('e-scan-s').textContent = varrendo ? 'Em andamento: ' + vr.pct + '%' + (vr.motor ? '' : ' (estimado)') : outro ? 'O ' + outro.nome + ' confere, sem abrir o app dele' : 'Defender procura ameaças agora';
+  $('e-scan-s').textContent = varrendo ? 'Em andamento: ' + vr.pct + '%' + (vr.motor ? '' : ' (estimado)') : 'O WebGuardian abre cada arquivo e confere com a base do ' + (outro ? outro.nome : 'Defender');
+
+  // Compactados com senha: ficaram por último; "Conferir com senha" abre a janela do Windows para digitar a senha
+  const cs = list(s.compactadosSenha), csPend = cs.filter(x => x.estado === 'aguardando');
+  $('sec-senha').style.display = cs.length ? '' : 'none'; $('n-senha').textContent = String(csPend.length);
+  $('senha-sub').textContent = s.winrar ? 'A verificação deixa estes por último. Digite a senha numa janela do Windows para o WebGuardian conferir o que tem dentro.'
+                                        : 'Para conferir compactados com senha, instale o WinRAR (em Arquivos de Programas). Sem ele, o WebGuardian só abre .zip sem senha.';
+  const ulS = $('senhas'); ulS.replaceChildren();
+  const CS_ESTADO = { aguardando:['Esperando a senha','warn'], limpo:['Limpo','ok'], ameaca:['Ameaça','bad'], erro:['Não abriu','warn'], sumiu:['Não existe mais',''] };
+  for (const x of cs.slice().reverse()) {
+    const [rot, tom] = CS_ESTADO[x.estado] || ['—', ''];
+    const li = el('li'), meio = el('div'), nm = el('div', 'nm', x.arquivo.split('\\').pop()); nm.title = x.arquivo;
+    meio.append(nm, el('span', 'sub', [x.interno ? 'dentro: ' + x.interno : '', acentuar(x.resultado)].filter(Boolean).join(' · ') || x.arquivo));
+    const r = el('div', 'r'); r.append(badge(rot, tom));
+    if (x.estado === 'aguardando') {
+      const b1 = el('button', 'btn', s.conferindoSenha ? 'Conferindo…' : 'Conferir com senha'); b1.dataset.acao = 'senhaCompactado'; b1.dataset.id = String(x.id); b1.disabled = !s.winrar || !!s.conferindoSenha;
+      const b2 = el('button', 'btn ghost', 'Tirar da lista'); b2.dataset.acao = 'esquecerCompactado'; b2.dataset.id = String(x.id);
+      r.append(b1, b2);
+    }
+    li.append(el('span', 'di ' + tom, ''), meio, r); ulS.append(li);
+  }
 
   // Downloads verificados
   const dls = list(s.downloads);
@@ -1441,7 +1466,7 @@ function mostrarAtalhos() {
   confirmar('Atalhos do teclado', '',
     '1 a 7: trocar de aba (Resumo, Decisões, Atividade, Conexões, Antivírus, Histórico, Agente IA)\n' +
     'Ctrl+Shift+D: desconectar da internet (ou reconectar)\n' +
-    'Ctrl+Shift+V: verificação rápida do Defender\n' +
+    'Ctrl+Shift+V: verificação rápida do WebGuardian (base do Defender)\n' +
     'Ctrl+Shift+O: verificação offline (reinicia o PC)\n' +
     'Ctrl+Shift+R: revisar decisões pendentes\n' +
     'Enter confirma · Esc cancela', 'Entendi', false, 'i-info', {foco:'sim', semCancelar:true});

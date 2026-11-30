@@ -60,7 +60,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$VersaoGuardiao = '2.1.1'   # 2.1.1: ícone flutuante do agente no painel · 2.1.0: agente do painel (local, por regras, sem internet) com conversa que entende o contexto; sem janela preta ao ligar (B1); teclado pelo modelo (B2); caminhos de driver (B3)
+$VersaoGuardiao = '2.2.0'   # 2.2.0: verificação própria com a base do antivírus (AMSI), compactados (zip; rar/7z/cab e senha pelo WinRAR), tipo pelo conteúdo, grandes no começo e no fim; agente roda e confere verificações; confirmações no Windows para reiniciar/limpar e pausa contra pedidos em série · 2.1.1: ícone flutuante do agente no painel · 2.1.0: agente do painel (local, por regras, sem internet) com conversa que entende o contexto; sem janela preta ao ligar (B1); teclado pelo modelo (B2); caminhos de driver (B3)
                             # 2.0.0: painel novo; confirmação do Windows para ações sensíveis; atualização conferida pela cópia
                             #        instalada; proxy/hosts/DNS/RDP/firewall; extensões; USB; aviso de versão; relatório; confiáveis
                             # 1.9.1: detecção de conexões: portas dos fundos, tentativas de conexão, número de processo
@@ -842,100 +842,64 @@ function Get-DownloadsPainel {
 }
 
 # ===================== VERIFICAÇÃO RÁPIDA/COMPLETA COM PROGRESSO =====================
-# O Defender não informa o progresso real. A porcentagem é ESTIMADA pelo tempo que a última
-# verificação do mesmo tipo levou neste PC (ou, sem histórico, por um valor típico / tamanho do disco).
+# A verificação é SEMPRE do próprio WebGuardian (pedido do Luiz, 30/11/2026): ele lista os arquivos, abre cada
+# um e manda o conteúdo para a base de vírus do antivírus ativo (Microsoft Defender ou outro) pelo AMSI.
+# Não pede a verificação do Defender e não aproveita uma que o Defender já fez. Porcentagem REAL (arquivos conferidos).
 $script:Varredura = $null
-
-function Get-DuracaoPrevista([string]$Tipo) {
-    try {
-        $st = Get-MpComputerStatus -ErrorAction Stop
-        $ini = $st.QuickScanStartTime; $fim = $st.QuickScanEndTime
-        if ($Tipo -eq 'completa') { $ini = $st.FullScanStartTime; $fim = $st.FullScanEndTime }
-        if ($ini -and $fim -and $fim -gt $ini) {
-            $seg = ($fim - $ini).TotalSeconds
-            if ($seg -ge 20 -and $seg -le 6 * 3600) { return @{ Segundos = [int]$seg; Base = 'ultima verificacao deste PC' } }
-        }
-    } catch { }
-    if ($Tipo -eq 'rapida') { return @{ Segundos = 180; Base = 'tempo tipico' } }
-    $gb = 0; try { $gb = (Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object { $_.Size - $_.FreeSpace } | Measure-Object -Sum).Sum / 1GB } catch { }
-    return @{ Segundos = [int][Math]::Max(900, $gb * 15); Base = 'tamanho do disco' }
-}
+$script:ConferirAgente = $null   # fim de uma verificação: o agente faz a conferência dele (Step-Agente)
 
 function Start-Varredura([string]$Tipo, [switch]$Auto) {
     $v = $script:Varredura
     if ($v -and -not $v.Fim) { $e = Get-EstadoVarredura; return "Ja existe uma verificacao $($v.Tipo) em andamento ($($e.pct)%)." }
-    # Outro antivírus ligado (Avast etc.): o WebGuardian manda ELE conferir os arquivos, sem abrir a tela dele
-    $outro = Get-AntivirusSubstituto
-    if ($outro) { return (Start-VarreduraAntivirus $Tipo $outro -Auto:$Auto) }
-    $prev = Get-DuracaoPrevista $Tipo
-    $tipoMp = 'QuickScan'; if ($Tipo -eq 'completa') { $tipoMp = 'FullScan' }
-    $job = Start-Job -ScriptBlock { param($t) Start-MpScan -ScanType $t } -ArgumentList $tipoMp
-    $script:Varredura = @{ Tipo = $Tipo; Inicio = Get-Date; Previsto = $prev.Segundos; Base = $prev.Base; Job = $job; Fim = $null; Resultado = ''; Auto = [bool]$Auto }
-    $script:JobScan = $job
-    $comoTxt = ''; if ($Auto) { $comoTxt = ' (automatica diaria)' }
-    Write-Log 'INFO' "Verificacao $Tipo do Defender iniciada$comoTxt (previsao: $([Math]::Ceiling($prev.Segundos / 60)) min, pela $($prev.Base))"
-    return "Verificacao $Tipo iniciada. Previsao: cerca de $([Math]::Ceiling($prev.Segundos / 60)) min."
+    # Base do antivírus ativo: outro (Avast etc.) quando ele substitui o Defender; senão a do Microsoft Defender
+    $motor = Get-AntivirusSubstituto
+    if (-not $motor) { $motor = $MotorDefender }
+    return (Start-VarreduraAntivirus $Tipo $motor -Auto:$Auto)
 }
 
 function Get-EstadoVarredura {
     $v = $script:Varredura
     if (-not $v) { return $null }
-    if ($v.Motor) {
-        # Verificação feita pelo outro antivírus via WebGuardian: porcentagem REAL (arquivos conferidos)
-        $A = [Guardiao.VarreduraAv]
-        if (-not $v.Fim -and $A::Fim) {
-            $v.Fim = Get-Date
-            try { Complete-VarreduraAntivirus $v } catch { $v.Resultado = "Concluida com erro ao tratar o resultado: $_" }
-            Write-Log 'INFO' "Verificacao $($v.Tipo) pelo $($v.Motor) terminou em $([Math]::Round(($v.Fim - $v.Inicio).TotalMinutes, 1)) min. $($v.Resultado)"
-        }
-        $ate = Get-Date; if ($v.Fim) { $ate = $v.Fim }
-        $dec = ($ate - $v.Inicio).TotalSeconds; $tot = [int]$A::Total; $feitos = [int]$A::Feitos
-        $info = @{ tipo = $v.Tipo; motor = $v.Motor; decorrido = [int]$dec; estimado = $false; total = $tot; feitos = $feitos; auto = [bool]$v.Auto }
-        if ($v.Fim) {
-            if (((Get-Date) - $v.Fim).TotalMinutes -gt 3) { $script:Varredura = $null; return $null }
-            return $info + @{ ativo = $false; pct = 100; restante = 0; listando = $false; base = "$tot arquivos conferidos pelo $($v.Motor)"; resultado = $v.Resultado }
-        }
-        $listando = [bool]$A::Listando; $pct = 0; $resta = 0
-        if (-not $listando -and $tot -gt 0) {
-            $pct = [int][Math]::Min(99, [Math]::Floor(100 * $feitos / $tot))
-            if ($feitos -gt 0) { $resta = [int](($dec / $feitos) * ($tot - $feitos)) }
-        }
-        $base = "$feitos de $tot arquivos conferidos pelo $($v.Motor)"; if ($listando) { $base = "listando arquivos ($tot ate agora)" }
-        return $info + @{ ativo = $true; pct = $pct; restante = $resta; listando = $listando; finalizando = $false; base = $base; resultado = '' }
-    }
-    if (-not $v.Fim -and $v.Job.State -ne 'Running' -and $v.Job.State -ne 'NotStarted') {
+    # Verificação própria do WebGuardian: porcentagem REAL (arquivos conferidos / total)
+    $A = [Guardiao.VarreduraAv]
+    if (-not $v.Fim -and (Test-FimVarreduraPropria)) {
         $v.Fim = Get-Date
-        $novas = @(Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object { $_.InitialDetectionTime -ge $v.Inicio }).Count
-        if ($v.Job.State -eq 'Failed') { $v.Resultado = 'A verificacao nao terminou (o Defender recusou ou foi interrompido).' }
-        elseif ($novas) {
-            $v.Resultado = "Concluida: $novas ameaca(s) encontrada(s). Veja a aba Defender."; Write-Log 'CRITICO' "Verificacao $($v.Tipo) encontrou $novas ameaca(s)"
-            Show-Alerta 'WebGuardian: ameaca encontrada' "A verificacao $($v.Tipo) do Defender encontrou $novas ameaca(s)."
-        }
-        else { $v.Resultado = 'Concluida: nenhuma ameaca encontrada.' }
-        Write-Log 'INFO' "Verificacao $($v.Tipo) terminou em $([Math]::Round(($v.Fim - $v.Inicio).TotalMinutes, 1)) min. $($v.Resultado)"
-        Remove-Job $v.Job -Force -ErrorAction SilentlyContinue
+        try { Complete-VarreduraAntivirus $v } catch { $v.Resultado = "Concluida com erro ao tratar o resultado: $_" }
+        Write-Log 'INFO' "Verificacao propria $($v.Tipo) terminou em $([Math]::Round(($v.Fim - $v.Inicio).TotalMinutes, 1)) min. $($v.Resultado)"
+        $script:ConferirAgente = @{ tipo = $v.Tipo; confirmada = [bool]$v.Confirmada; resultado = $v.Resultado; quando = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') }
     }
+    $c = Get-ContagemVarredura
     $ate = Get-Date; if ($v.Fim) { $ate = $v.Fim }
-    $decorrido = ($ate - $v.Inicio).TotalSeconds
+    $dec = ($ate - $v.Inicio).TotalSeconds; $tot = $c.total; $feitos = $c.feitos
+    $info = @{ tipo = $v.Tipo; motor = $v.Motor; decorrido = [int]$dec; estimado = $false; total = $tot; feitos = $feitos; auto = [bool]$v.Auto; propria = $true }
     if ($v.Fim) {
         if (((Get-Date) - $v.Fim).TotalMinutes -gt 3) { $script:Varredura = $null; return $null }   # resultado fica 3 min na tela
-        return @{ ativo = $false; tipo = $v.Tipo; pct = 100; decorrido = [int]$decorrido; restante = 0; estimado = $false; base = $v.Base; resultado = $v.Resultado }
+        return $info + @{ ativo = $false; pct = 100; restante = 0; listando = $false; base = "$tot arquivos conferidos com a base do $($v.Motor)"; resultado = $v.Resultado }
     }
-    $pct = [int][Math]::Floor(100 * $decorrido / [Math]::Max(1, $v.Previsto))
-    $final = $pct -ge 99; if ($pct -gt 99) { $pct = 99 }
-    return @{ ativo = $true; tipo = $v.Tipo; pct = $pct; decorrido = [int]$decorrido; restante = [int][Math]::Max(0, $v.Previsto - $decorrido)
-              estimado = $true; finalizando = $final; base = $v.Base; resultado = '' }
+    $listando = Test-ListandoVarredura; $pct = 0; $resta = 0
+    if (-not $listando -and $tot -gt 0) {
+        $pct = [int][Math]::Min(99, [Math]::Floor(100 * $feitos / $tot))
+        if ($feitos -gt 0) { $resta = [int](($dec / $feitos) * ($tot - $feitos)) }
+    }
+    $base = "$feitos de $tot arquivos conferidos com a base do $($v.Motor)"; if ($listando) { $base = "listando arquivos ($tot ate agora)" }
+    return $info + @{ ativo = $true; pct = $pct; restante = $resta; listando = $listando; finalizando = $false; base = $base; resultado = '' }
 }
+function Test-FimVarreduraPropria { return [bool][Guardiao.VarreduraAv]::Fim }
+function Test-ListandoVarredura { return [bool][Guardiao.VarreduraAv]::Listando }
 
 # ============ VERIFICAÇÃO PELO ANTIVÍRUS ATIVO (Avast, AVG, Kaspersky... ou o próprio Defender) ============
 # O WebGuardian pede ao antivírus ativo do PC que confira cada arquivo pela interface oficial do Windows para
 # isso (AMSI). Assim downloads e verificações rápida/completa funcionam com qualquer antivírus compatível,
 # sem precisar abrir a tela dele. A porcentagem aqui é REAL (arquivos conferidos / total).
 if (-not ('Guardiao.Varredor' -as [type])) {
-    Add-Type -TypeDefinition @'
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -ReferencedAssemblies ([System.IO.Compression.ZipArchive].Assembly.Location) -TypeDefinition @'
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -952,6 +916,15 @@ namespace Guardiao {
             catch { return false; }
         }
 
+        static FileStream Abrir(string caminho) { return new FileStream(caminho, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); }
+        internal static void LerTudo(Stream s, byte[] d) { int lidos = 0, n; while (lidos < d.Length && (n = s.Read(d, lidos, d.Length - lidos)) > 0) lidos += n; }
+        static string ErroAoAbrir(Exception e, string caminho) {
+            if (e is FileNotFoundException || e is DirectoryNotFoundException) return "sumiu";
+            var io = e as IOException;
+            if (io != null) { int cod = io.HResult & 0xFFFF; if (cod == 225 || cod == 226) return "bloqueado"; }   // ERROR_VIRUS_INFECTED / ERROR_VIRUS_DELETED
+            return File.Exists(caminho) ? "erro:" + e.Message : "sumiu";
+        }
+
         // "limpo", "ameaca", "bloqueado" (o Windows recusou abrir: o antivírus pegou), "sumiu", "grande" (acima do
         // limite: só a proteção em tempo real confere), "indisponivel" (sem AMSI) ou "erro:<mensagem>"
         public static string Verificar(string caminho, int limiteMB) {
@@ -959,25 +932,30 @@ namespace Guardiao {
             try {
                 var info = new FileInfo(caminho);
                 if (!info.Exists) return "sumiu";
-                if (info.Length > (long)limiteMB * 1024 * 1024) {
-                    using (var fs = new FileStream(caminho, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) { fs.ReadByte(); }
-                    return "grande";
-                }
-                using (var fs = new FileStream(caminho, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
-                    dados = new byte[fs.Length]; int lidos = 0, n;
-                    while (lidos < dados.Length && (n = fs.Read(dados, lidos, dados.Length - lidos)) > 0) lidos += n;
-                }
-            } catch (FileNotFoundException) { return "sumiu"; }
-            catch (IOException e) {
-                int cod = e.HResult & 0xFFFF;
-                if (cod == 225 || cod == 226) return "bloqueado";   // ERROR_VIRUS_INFECTED / ERROR_VIRUS_DELETED
-                return File.Exists(caminho) ? "erro:" + e.Message : "sumiu";
-            } catch (UnauthorizedAccessException e) { return File.Exists(caminho) ? "erro:" + e.Message : "sumiu"; }
-            catch (Exception e) { return "erro:" + e.Message; }
+                if (info.Length > (long)limiteMB * 1024 * 1024) { using (var fs = Abrir(caminho)) { fs.ReadByte(); } return "grande"; }
+                using (var fs = Abrir(caminho)) { dados = new byte[fs.Length]; LerTudo(fs, dados); }
+            } catch (Exception e) { return ErroAoAbrir(e, caminho); }
             return Conferir(dados, Path.GetFileName(caminho));
         }
 
+        // Arquivo grande: confere o COMEÇO (cabecaMB) e o FIM (caudaMB). Pega o truque de "inflar" o vírus com lixo.
+        public static string VerificarPartes(string caminho, int cabecaMB, int caudaMB) {
+            try {
+                using (var fs = Abrir(caminho)) {
+                    long len = fs.Length; string nome = Path.GetFileName(caminho);
+                    byte[] a = new byte[(int)Math.Min(len, (long)cabecaMB * 1024 * 1024)]; LerTudo(fs, a);
+                    string r = Conferir(a, nome + " (inicio)"); int nCab = a.Length; a = null;
+                    if (r != "limpo") return r;
+                    long ini = Math.Max(nCab, len - (long)caudaMB * 1024 * 1024);
+                    if (len > ini) { fs.Seek(ini, SeekOrigin.Begin); byte[] b = new byte[(int)(len - ini)]; LerTudo(fs, b); r = Conferir(b, nome + " (fim)"); }
+                    return r;
+                }
+            } catch (Exception e) { return ErroAoAbrir(e, caminho); }
+        }
+
         public static string Conferir(byte[] dados, string nome) {
+            // Arquivo vazio não tem como ter vírus; o AMSI recusa conteúdo vazio (0x80070057), o que contaria como "a base não respondeu"
+            if (dados == null || dados.Length == 0) return "limpo";
             IntPtr ctx;
             try { if (AmsiInitialize("WebGuardian", out ctx) != 0 || ctx == IntPtr.Zero) return "indisponivel"; }
             catch { return "indisponivel"; }
@@ -995,23 +973,66 @@ namespace Guardiao {
         }
     }
 
-    // Verificação rápida/completa em segundo plano: lista os arquivos e manda o antivírus conferir um por um
-    public static class VarreduraAv {
-        public static volatile int Total, Feitos;
-        public static volatile bool Fim = true, Listando;
-        static readonly List<string> encontrados = new List<string>();
-        static readonly object trava = new object();
+    // Contagem de uma verificação (a grande ou a de um compactado com senha, feita depois)
+    public class Coletor {
+        public int Total, Feitos, Grandes, Erros, SemMotor, Compactados, Internos, NaoAbertos, Bombas;
+        public readonly List<string> Encontrados = new List<string>();   // "arquivo|ameaca ou bloqueado|o que estava dentro"
+        public readonly List<string> Protegidos = new List<string>();    // "arquivo|o que estava dentro" (compactado com senha)
+        public readonly List<string> Extraidos = new List<string>();     // "pasta temporaria|arquivo" (extração pelo WinRAR)
+        public readonly object Trava = new object();
+        public void Registrar(string arq, string r, string interno) {
+            if (r == "ameaca" || r == "bloqueado") { lock (Trava) { Encontrados.Add(arq + "|" + r + "|" + interno); } }
+            else if (r == "indisponivel") Interlocked.Increment(ref SemMotor);
+            else if (r.StartsWith("erro:")) Interlocked.Increment(ref Erros);
+        }
+        public void Protegido(string arq, string interno) { lock (Trava) { Protegidos.Add(arq + "|" + interno); } }
+    }
 
-        public static string[] Encontrados() { lock (trava) { return encontrados.ToArray(); } }
+    // Verificação rápida/completa PRÓPRIA em segundo plano: lista os arquivos (pela extensão e pelo conteúdo),
+    // e manda a base do antivírus conferir cada um, com 3 trabalhadores de prioridade baixa
+    public static class VarreduraAv {
+        public static Coletor Atual = new Coletor();
+        public static volatile bool Fim = true, Listando;
+        public static string WinRar = "";       // WinRAR.exe confiável (Arquivos de Programas, assinado); vazio = sem WinRAR
+        public static string PastaTemp = "";    // onde o WinRAR extrai (pasta protegida do WebGuardian)
+        public static int Trabalhadores = 3, CaudaMB = 16;
+        const long LimiteTotalCompactado = 1024L * 1024 * 1024, LimiteCompactadoWinRar = 2048L * 1024 * 1024;
+        const int MaxEntradas = 5000, NivelMax = 2;
+        static readonly SemaphoreSlim umGrande = new SemaphoreSlim(1);   // um arquivo grande por vez (memória)
+
+        // Compatibilidade com o PowerShell: números da verificação atual
+        public static int Total { get { return Atual.Total; } }
+        public static int Feitos { get { return Atual.Feitos; } }
+        public static string[] Encontrados() { lock (Atual.Trava) { return Atual.Encontrados.ToArray(); } }
+        public static string[] Protegidos() { lock (Atual.Trava) { return Atual.Protegidos.ToArray(); } }
+        public static string[] Extraidos() { lock (Atual.Trava) { return Atual.Extraidos.ToArray(); } }
 
         public static void Iniciar(string[] pastas, string[] arquivos, string[] extensoes, string[] ignorar, int limiteMB) {
-            lock (trava) { encontrados.Clear(); }
-            Total = 0; Feitos = 0; Listando = true; Fim = false;
-            var t = new Thread(() => Rodar(pastas, arquivos, extensoes, ignorar, limiteMB));
+            Atual = new Coletor(); Listando = true; Fim = false;
+            var c = Atual;
+            var t = new Thread(() => Rodar(c, pastas, arquivos, extensoes, ignorar, limiteMB));
             t.IsBackground = true; t.Priority = ThreadPriority.BelowNormal; t.Start();
         }
 
-        static void Rodar(string[] pastas, string[] arquivos, string[] extensoes, string[] ignorar, int limiteMB) {
+        // Tipo pelo CONTEÚDO (primeiros bytes): pega o vírus renomeado ("foto.jpg" que é um programa)
+        public static string TipoPeloConteudo(byte[] b, int n) {
+            if (n >= 2 && b[0] == 0x4D && b[1] == 0x5A) return "programa";                                         // MZ
+            if (n >= 4 && b[0] == 0x50 && b[1] == 0x4B && (b[2] == 3 || b[2] == 5) && (b[3] == 4 || b[3] == 6)) return "zip";
+            if (n >= 6 && b[0] == 0x52 && b[1] == 0x61 && b[2] == 0x72 && b[3] == 0x21 && b[4] == 0x1A && b[5] == 0x07) return "rar";
+            if (n >= 6 && b[0] == 0x37 && b[1] == 0x7A && b[2] == 0xBC && b[3] == 0xAF && b[4] == 0x27 && b[5] == 0x1C) return "7z";
+            if (n >= 4 && b[0] == 0x4D && b[1] == 0x53 && b[2] == 0x43 && b[3] == 0x46) return "cab";                // MSCF
+            if (n >= 4 && b[0] == 0xD0 && b[1] == 0xCF && b[2] == 0x11 && b[3] == 0xE0) return "office";             // OLE (doc/xls antigos)
+            if (n >= 4 && b[0] == 0x25 && b[1] == 0x50 && b[2] == 0x44 && b[3] == 0x46) return "pdf";                // %PDF
+            if (n >= 5 && b[0] == 0x7B && b[1] == 0x5C && b[2] == 0x72 && b[3] == 0x74 && b[4] == 0x66) return "rtf"; // {\rtf
+            if (n >= 4 && b[0] == 0x4C && b[1] == 0x00 && b[2] == 0x00 && b[3] == 0x00) return "atalho";             // .lnk
+            return "";
+        }
+        public static string TipoDoArquivo(string f) {
+            try { using (var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) { var b = new byte[8]; int n = fs.Read(b, 0, 8); return TipoPeloConteudo(b, n); } }
+            catch { return ""; }
+        }
+
+        static void Rodar(Coletor c, string[] pastas, string[] arquivos, string[] extensoes, string[] ignorar, int limiteMB) {
             try {
                 var exts = new HashSet<string>(extensoes, StringComparer.OrdinalIgnoreCase);
                 var lista = new List<string>(); var vistos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1021,34 +1042,180 @@ namespace Guardiao {
                 while (pilha.Count > 0) {
                     var dir = pilha.Pop();
                     bool pular = false;
-                    foreach (var ig in ignorar) if (dir.IndexOf(ig, StringComparison.OrdinalIgnoreCase) >= 0) { pular = true; break; }
+                    foreach (var ig in ignorar) if (!string.IsNullOrEmpty(ig) && dir.IndexOf(ig, StringComparison.OrdinalIgnoreCase) >= 0) { pular = true; break; }
                     if (pular) continue;
                     try {
                         foreach (var sub in Directory.GetDirectories(dir)) {
                             try { if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) == 0) pilha.Push(sub); } catch { }
                         }
                         foreach (var f in Directory.GetFiles(dir)) {
-                            if (exts.Count > 0 && !exts.Contains(Path.GetExtension(f))) continue;
                             try { if (((int)File.GetAttributes(f) & 0x441000) != 0) continue; } catch { continue; }   // só na nuvem: não baixa
+                            if (!exts.Contains(Path.GetExtension(f)) && TipoDoArquivo(f) == "") continue;           // nem a extensão nem o conteúdo
                             if (vistos.Add(f)) lista.Add(f);
                         }
                     } catch { }
-                    Total = lista.Count;
+                    c.Total = lista.Count;
                 }
-                Total = lista.Count; Listando = false;
-                foreach (var f in lista) {
-                    string r = Varredor.Verificar(f, limiteMB);
-                    if (r == "ameaca" || r == "bloqueado") { lock (trava) { encontrados.Add(f + "|" + r); } }
-                    Feitos++;
+                c.Total = lista.Count; Listando = false;
+                var fila = new ConcurrentQueue<string>(lista);
+                var ts = new List<Thread>();
+                for (int i = 0; i < Math.Max(1, Trabalhadores); i++) {
+                    var t = new Thread(() => {
+                        string f;
+                        while (fila.TryDequeue(out f)) {
+                            try { ConferirUm(c, f, limiteMB); } catch { Interlocked.Increment(ref c.Erros); }
+                            Interlocked.Increment(ref c.Feitos);
+                        }
+                    });
+                    t.IsBackground = true; t.Priority = ThreadPriority.BelowNormal; t.Start(); ts.Add(t);
                 }
+                foreach (var t in ts) t.Join();
             } finally { Listando = false; Fim = true; }
+        }
+
+        public static void ConferirUm(Coletor c, string f, int limiteMB) {
+            long tam;
+            try { tam = new FileInfo(f).Length; } catch { Interlocked.Increment(ref c.Erros); return; }
+            string r;
+            if (tam > (long)limiteMB * 1024 * 1024) {
+                umGrande.Wait();
+                try { r = Varredor.VerificarPartes(f, limiteMB, CaudaMB); } finally { umGrande.Release(); }
+                if (r == "limpo") Interlocked.Increment(ref c.Grandes);
+            } else r = Varredor.Verificar(f, limiteMB);
+            c.Registrar(f, r, "");
+            if (r != "limpo") return;
+            string tipo = TipoDoArquivo(f);
+            if (tipo == "zip") AbrirZip(c, f, f, "", limiteMB);
+            else if (tipo == "rar" || tipo == "7z" || tipo == "cab") AbrirComWinRar(c, f, "", limiteMB);
+        }
+
+        // Zip com senha? Lê o diretório central (o .NET não diz se a entrada é criptografada)
+        public static bool ZipComSenha(Stream s) {
+            try {
+                long len = s.Length; int busca = (int)Math.Min(len, 65557); if (busca < 22) return false;
+                var fim = new byte[busca]; s.Seek(len - busca, SeekOrigin.Begin); Varredor.LerTudo(s, fim);
+                int eocd = -1;
+                for (int i = busca - 22; i >= 0; i--) if (fim[i] == 0x50 && fim[i + 1] == 0x4B && fim[i + 2] == 5 && fim[i + 3] == 6) { eocd = i; break; }
+                if (eocd < 0) return false;
+                uint tamCd = BitConverter.ToUInt32(fim, eocd + 12), offCd = BitConverter.ToUInt32(fim, eocd + 16);
+                if (offCd == 0xFFFFFFFF || tamCd > 64 * 1024 * 1024 || (long)offCd + tamCd > len) return false;
+                var cd = new byte[tamCd]; s.Seek(offCd, SeekOrigin.Begin); Varredor.LerTudo(s, cd);
+                int p = 0;
+                while (p + 46 <= cd.Length && BitConverter.ToUInt32(cd, p) == 0x02014b50) {
+                    if ((BitConverter.ToUInt16(cd, p + 8) & 1) != 0) return true;
+                    p += 46 + BitConverter.ToUInt16(cd, p + 28) + BitConverter.ToUInt16(cd, p + 30) + BitConverter.ToUInt16(cd, p + 32);
+                }
+                return false;
+            } catch { return false; }
+            finally { try { s.Seek(0, SeekOrigin.Begin); } catch { } }
+        }
+
+        // Abre o zip SEM o WinRAR e manda cada arquivo de dentro para a base do antivírus (até 2 níveis de zip dentro de zip)
+        public static void AbrirZip(Coletor c, string arqReal, string arqAbrir, string prefixo, int limiteMB) {
+            try {
+                using (var fs = new FileStream(arqAbrir, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+                    if (ZipComSenha(fs)) { c.Protegido(arqReal, prefixo.TrimEnd(' ', '>')); return; }   // fica para o fim: pede a senha
+                    using (var z = new ZipArchive(fs, ZipArchiveMode.Read, true)) {
+                        Interlocked.Increment(ref c.Compactados); long total = 0;
+                        Entradas(c, z, arqReal, prefixo, 1, limiteMB, ref total);
+                    }
+                }
+            } catch (InvalidDataException) { }   // parece zip mas não é: o arquivo inteiro já foi conferido
+            catch { Interlocked.Increment(ref c.Erros); }
+        }
+
+        static void Entradas(Coletor c, ZipArchive z, string arq, string prefixo, int nivel, int limiteMB, ref long total) {
+            long limite = (long)limiteMB * 1024 * 1024; int n = 0;
+            foreach (var e in z.Entries) {
+                if (string.IsNullOrEmpty(e.Name)) continue;                                   // pasta
+                if (++n > MaxEntradas) { Interlocked.Increment(ref c.Bombas); return; }
+                long tam = e.Length;
+                if (tam > 10L * 1024 * 1024 && e.CompressedLength > 0 && tam / e.CompressedLength > 1000) { Interlocked.Increment(ref c.Bombas); continue; }   // zip-bomba
+                int ler = (int)Math.Min(tam, limite);
+                if (total + ler > LimiteTotalCompactado) { Interlocked.Increment(ref c.Bombas); return; }
+                byte[] d;
+                try { d = new byte[ler]; using (var s = e.Open()) { Varredor.LerTudo(s, d); } }
+                catch { Interlocked.Increment(ref c.Erros); continue; }
+                total += ler;
+                string interno = prefixo + e.FullName;
+                string r = Varredor.Conferir(d, Path.GetFileName(arq) + " > " + interno);
+                Interlocked.Increment(ref c.Internos);
+                c.Registrar(arq, r, interno);
+                if (r != "limpo" || nivel >= NivelMax) continue;
+                if (TipoPeloConteudo(d, Math.Min(d.Length, 8)) == "zip") {
+                    try {
+                        using (var ms = new MemoryStream(d)) {
+                            if (ZipComSenha(ms)) { c.Protegido(arq, interno); continue; }
+                            using (var z2 = new ZipArchive(ms, ZipArchiveMode.Read)) { Interlocked.Increment(ref c.Compactados); Entradas(c, z2, arq, interno + " > ", nivel + 1, limiteMB, ref total); }
+                        }
+                    } catch { }
+                }
+            }
+        }
+
+        // .rar, .7z, .cab e compactados com senha: pelo WinRAR, numa pasta temporária protegida, apagada no fim.
+        // Devolve "ok", "senha" (precisa de senha ou a senha está errada), "sem-winrar", "grande" ou "erro:<motivo>"
+        public static string AbrirComWinRar(Coletor c, string arq, string senha, int limiteMB) {
+            if (string.IsNullOrEmpty(WinRar) || !File.Exists(WinRar) || string.IsNullOrEmpty(PastaTemp)) { if (senha == "") Interlocked.Increment(ref c.NaoAbertos); return "sem-winrar"; }
+            long tam; try { tam = new FileInfo(arq).Length; } catch { Interlocked.Increment(ref c.Erros); return "erro:sumiu"; }
+            if (tam > LimiteCompactadoWinRar) { Interlocked.Increment(ref c.NaoAbertos); return "grande"; }
+            if (senha.IndexOf('"') >= 0) return "erro:a senha tem aspas, que o WinRAR nao aceita por aqui";
+            string dest = Path.Combine(PastaTemp, Guid.NewGuid().ToString("N"));
+            try {
+                Directory.CreateDirectory(dest);
+                lock (c.Trava) { c.Extraidos.Add(dest + "|" + arq); }
+                string pw = senha == "" ? "-p-" : "\"-p" + senha + "\"";
+                var psi = new ProcessStartInfo(WinRar, "x -ibck -inul -y -o+ " + pw + " -- \"" + arq + "\" \"" + dest + "\\\"");
+                psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.WindowStyle = ProcessWindowStyle.Hidden;
+                int codigo;
+                using (var p = Process.Start(psi)) {
+                    if (!p.WaitForExit(15 * 60 * 1000)) { try { p.Kill(); } catch { } Interlocked.Increment(ref c.Erros); return "erro:o WinRAR demorou demais"; }
+                    codigo = p.ExitCode;
+                }
+                // 11 = senha errada (.rar). Zip com senha errada ou sem senha volta 1 ("aviso") sem extrair nada.
+                // Regra: NADA extraído nunca conta como limpo.
+                int extraidos = Directory.GetFiles(dest, "*", SearchOption.AllDirectories).Length;
+                if (codigo == 11 || (extraidos == 0 && (codigo == 1 || codigo == 3))) {
+                    if (senha == "") c.Protegido(arq, "");
+                    return "senha";
+                }
+                if (extraidos == 0) { Interlocked.Increment(ref c.Erros); return "erro:nada foi extraido (codigo " + codigo + ")"; }
+                Interlocked.Increment(ref c.Compactados);
+                foreach (var f in Directory.GetFiles(dest, "*", SearchOption.AllDirectories)) {
+                    string interno = f.Substring(dest.Length).TrimStart('\\');
+                    string r;
+                    long t2 = 0; try { t2 = new FileInfo(f).Length; } catch { }
+                    if (t2 > (long)limiteMB * 1024 * 1024) { umGrande.Wait(); try { r = Varredor.VerificarPartes(f, limiteMB, CaudaMB); } finally { umGrande.Release(); } }
+                    else r = Varredor.Verificar(f, limiteMB);
+                    if (r == "sumiu") r = "bloqueado";      // a proteção em tempo real apagou ao extrair
+                    Interlocked.Increment(ref c.Internos);
+                    c.Registrar(arq, r, interno);
+                    if (r == "limpo" && TipoDoArquivo(f) == "zip") AbrirZip(c, arq, f, interno + " > ", limiteMB);
+                }
+                if (codigo != 0 && codigo != 1) { Interlocked.Increment(ref c.Erros); return "erro:o WinRAR terminou com o codigo " + codigo + " (parte pode nao ter sido extraida; o antivirus pode ter bloqueado)"; }
+                return "ok";
+            } catch (Exception e) { Interlocked.Increment(ref c.Erros); return "erro:" + e.Message; }
+            finally { try { if (Directory.Exists(dest)) Directory.Delete(dest, true); } catch { } }
+        }
+
+        // Compactado com senha, conferido DEPOIS, quando você digita a senha (numa tarefa à parte)
+        public static Task<Coletor> ConferirComSenhaAsync(string arq, string senha, int limiteMB) {
+            return Task.Run(() => {
+                var c = new Coletor(); c.Total = 1;
+                string r = AbrirComWinRar(c, arq, senha, limiteMB);
+                if (r == "senha") c.Protegido(arq, "senha errada");
+                else if (r != "ok") lock (c.Trava) { c.Protegidos.Add(arq + "|" + r); }
+                c.Feitos = 1;
+                return c;
+            });
         }
     }
 }
 '@
 }
 
-$ExtVarredura = @($ExtExecutaveis + @('.cpl', '.sys', '.ocx', '.wsh', '.chm', '.zip', '.rar', '.7z', '.cab', '.pdf', '.doc', '.docm', '.xls', '.xlsm', '.pptm', '.rtf') | Select-Object -Unique)
+# Pela extensão; além disso, o varredor confere TODO arquivo cujo conteúdo é programa, compactado, Office, PDF, RTF ou atalho
+$ExtVarredura = @($ExtExecutaveis + @('.cpl', '.sys', '.ocx', '.wsh', '.chm', '.zip', '.jar', '.rar', '.7z', '.cab', '.pdf', '.doc', '.docm', '.xls', '.xlsm', '.pptm', '.rtf') | Select-Object -Unique)
 $ArqVarreduraAuto = Join-Path $Pasta 'ultima_varredura_auto.txt'
 
 function Test-AmsiOutroAntivirus {
@@ -1065,46 +1232,235 @@ function Test-AmsiOutroAntivirus {
     return $tem
 }
 
-function Start-VarreduraAntivirus([string]$Tipo, [string]$Motor, [switch]$Auto) {
-    if (-not (Test-AmsiOutroAntivirus)) {
-        return "O $Motor nao aceita pedidos de verificacao de outros programas (AMSI). Faca a verificacao pela tela do $Motor."
+$MotorDefender = 'Microsoft Defender'
+function Test-AmsiDefender {
+    # A base do Defender responde pelo AMSI? (provedor MpOav.dll registrado, Defender ligado e o AMSI abre)
+    $c = $script:CacheAmsiDefender
+    if ($c -and ((Get-Date) - $c.Quando).TotalMinutes -lt 10) { return $c.Valor }
+    $tem = $false
+    foreach ($k in @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\AMSI\Providers' -ErrorAction SilentlyContinue)) {
+        $dll = "$((Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\CLSID\$($k.PSChildName)\InprocServer32" -ErrorAction SilentlyContinue).'(default)')"
+        if ($dll -match 'MpOav\.dll') { $tem = $true }
     }
+    $tem = $tem -and (Test-DefenderAtivo) -and [Guardiao.Varredor]::Disponivel()
+    $script:CacheAmsiDefender = @{ Quando = Get-Date; Valor = $tem }
+    return $tem
+}
+
+function Get-AlvosVarredura([string]$Tipo) {
+    # O que a verificação PRÓPRIA do WebGuardian confere: pastas + os programas que estão rodando agora
     $p = [Environment]::GetFolderPath('UserProfile')
     $arquivos = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $_.Path } | Where-Object { $_ } | Select-Object -Unique)
     if ($Tipo -eq 'completa') {
         $pastas = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction SilentlyContinue | ForEach-Object { "$($_.DeviceID)\" })
     } else {
-        # rápida: onde as ameaças costumam ficar + os programas que estão rodando agora
+        # rápida: onde as ameaças costumam ficar
         $pastas = @((Join-Path $p 'Downloads'), [Environment]::GetFolderPath('Desktop'), $env:TEMP, (Join-Path $env:windir 'Temp'),
                     [Environment]::GetFolderPath('Startup'), [Environment]::GetFolderPath('CommonStartup'), $env:PUBLIC,
                     (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'), (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\StartUp'))
     }
-    $ignorar = @('\Windows\WinSxS\', '\System Volume Information', '\Windows\servicing\', '\$WINDOWS.~BT', '\Windows\SoftwareDistribution\Download\', (Join-Path $Pasta 'quarentena-arquivos'))
-    [Guardiao.VarreduraAv]::Iniciar([string[]]$pastas, [string[]]$arquivos, [string[]]$ExtVarredura, [string[]]$ignorar, 64)
-    $script:Varredura = @{ Tipo = $Tipo; Inicio = Get-Date; Motor = $Motor; Fim = $null; Resultado = ''; Base = 'arquivos conferidos'; Previsto = 0; Auto = [bool]$Auto }
-    $comoTxt = 'pedida no painel'; if ($Auto) { $comoTxt = 'automatica diaria' }
-    Write-Log 'INFO' "Verificacao $Tipo pelo $Motor iniciada ($comoTxt): o WebGuardian manda o $Motor conferir cada arquivo"
-    $tipoTxt = 'rápida'; if ($Tipo -eq 'completa') { $tipoTxt = 'completa' }
-    return "Verificação $tipoTxt pelo $Motor iniciada. O WebGuardian manda o $Motor conferir cada arquivo, sem precisar abrir o $Motor."
+    return @{ pastas = @($pastas); arquivos = @($arquivos) }
 }
+
+function Start-VarreduraAntivirus([string]$Tipo, [string]$Motor, [switch]$Auto) {
+    if ($Motor -eq $MotorDefender) {
+        if (-not (Test-AmsiDefender)) { return 'Nao deu para comecar: a base do Microsoft Defender nao esta respondendo (Defender desligado ou AMSI indisponivel). Confira em Seguranca do Windows.' }
+    } elseif (-not (Test-AmsiOutroAntivirus)) {
+        return "O $Motor nao aceita pedidos de verificacao de outros programas (AMSI). Faca a verificacao pela tela do $Motor."
+    }
+    $alvos = Get-AlvosVarredura $Tipo
+    $ignorar = @('\Windows\WinSxS\', '\System Volume Information', '\Windows\servicing\', '\$WINDOWS.~BT', '\Windows\SoftwareDistribution\Download\', (Join-Path $Pasta 'quarentena-arquivos'), $PastaExtracao)
+    # WinRAR (se instalado e confiável) abre .rar, .7z, .cab e compactados com senha; sem ele, só .zip sem senha
+    Remove-Item -LiteralPath $PastaExtracao -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force -Path $PastaExtracao | Out-Null
+    [Guardiao.VarreduraAv]::WinRar = "$(Get-WinRarConfiavel)"; [Guardiao.VarreduraAv]::PastaTemp = $PastaExtracao
+    [Guardiao.VarreduraAv]::Iniciar([string[]]$alvos.pastas, [string[]]$alvos.arquivos, [string[]]$ExtVarredura, [string[]]$ignorar, 64)
+    $script:Varredura = @{ Tipo = $Tipo; Inicio = Get-Date; Motor = $Motor; Fim = $null; Resultado = ''; Base = 'arquivos conferidos'; Previsto = 0; Auto = [bool]$Auto; Confirmada = $false }
+    $comoTxt = 'pedida no painel'; if ($Auto) { $comoTxt = 'automatica diaria' }
+    Write-Log 'INFO' "Verificacao propria $Tipo iniciada ($comoTxt): o WebGuardian abre cada arquivo e confere com a base do $Motor"
+    $tipoTxt = 'rápida'; if ($Tipo -eq 'completa') { $tipoTxt = 'completa' }
+    return "Verificação $tipoTxt do WebGuardian iniciada: ele abre cada arquivo e confere com a base de vírus do $Motor. A porcentagem é real (arquivos conferidos)."
+}
+
+function Get-AchadosVarredura { return @([Guardiao.VarreduraAv]::Encontrados()) }
+function Get-ProtegidosVarredura { return @([Guardiao.VarreduraAv]::Protegidos()) }
+function Get-ExtraidosVarredura { return @([Guardiao.VarreduraAv]::Extraidos()) }
+function Get-ContagemVarredura {
+    $c = [Guardiao.VarreduraAv]::Atual
+    return @{ total = [int]$c.Total; feitos = [int]$c.Feitos; grandes = [int]$c.Grandes; erros = [int]$c.Erros; semMotor = [int]$c.SemMotor
+              compactados = [int]$c.Compactados; internos = [int]$c.Internos; naoAbertos = [int]$c.NaoAbertos; bombas = [int]$c.Bombas }
+}
+
+function Get-WinRarConfiavel {
+    # Só o WinRAR instalado em Arquivos de Programas (só Administradores alteram) e assinado pela win.rar GmbH.
+    # O monitor roda como Administrador: um WinRAR.exe numa pasta qualquer seria uma porta para vírus.
+    foreach ($b in @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ }) {
+        $exe = Join-Path $b 'WinRAR\WinRAR.exe'
+        if (-not (Test-Path -LiteralPath $exe)) { continue }
+        if ((Get-Editor $exe) -match '^assinado:win\.rar') { return $exe }
+        Write-Log 'ALERTA' "WinRAR em $exe sem a assinatura da win.rar GmbH: nao sera usado para abrir compactados"
+    }
+    return ''
+}
+$PastaExtracao = Join-Path $Pasta 'varredura-tmp'      # extração temporária pelo WinRAR (pasta protegida; apagada a cada uso)
+$ArqProtegidos = Join-Path $Pasta 'compactados_senha.json'
+$script:TarefaSenha = $null
 
 function Complete-VarreduraAntivirus($v) {
     # Terminou: isola o que o antivírus apontou (fora das pastas do sistema) e avisa
-    $achados = @([Guardiao.VarreduraAv]::Encontrados())
-    foreach ($e in $achados) {
-        $arq, $estado = $e -split '\|', 2
-        $nm = [IO.Path]::GetFileName($arq)
-        if ($estado -eq 'bloqueado' -or -not (Test-Path -LiteralPath $arq)) { Write-Log 'CRITICO' "Verificacao $($v.Tipo): o $($v.Motor) bloqueou $arq"; continue }
-        $sistema = $arq -like "$env:windir\*" -or $arq -like "$env:ProgramFiles\*" -or $arq -like "${env:ProgramFiles(x86)}\*"
-        if ($sistema) { Test-Alerta 'Ameaca no sistema' $arq "O $($v.Motor) apontou ameaca na verificacao $($v.Tipo). Arquivo do sistema: nao foi movido. Rode a verificacao offline." }
-        else { Lock-ArquivoBaixado $arq "O $($v.Motor) encontrou ameaca na verificacao $($v.Tipo)" | Out-Null }
+    $achados = @(Get-AchadosVarredura)
+    # O que a proteção em tempo real pegou DURANTE a extração pelo WinRAR também conta (a pasta temporária diz de qual compactado veio)
+    $extraidos = @{}; foreach ($x in @(Get-ExtraidosVarredura)) { $pz, $az = "$x" -split '\|', 2; $extraidos[$pz] = $az }
+    if ($extraidos.Count) {
+        foreach ($d in @(Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object { $_.InitialDetectionTime -ge $v.Inicio })) {
+            foreach ($rec in @($d.Resources)) {
+                foreach ($pz in $extraidos.Keys) { if ("$rec" -like "*$pz*") { $achados += "$($extraidos[$pz])|bloqueado|$(("$rec" -split [regex]::Escape($pz), 2)[1].TrimStart('\'))" } }
+            }
+        }
     }
-    $n = $achados.Count; $total = [Guardiao.VarreduraAv]::Total
+    $arquivosAmeaca = @{}
+    foreach ($e in $achados) {
+        $arq, $estado, $interno = "$e" -split '\|', 3
+        $onde = $arq; if ($interno) { $onde = "$arq (dentro: $interno)" }
+        if ($arquivosAmeaca.ContainsKey($arq)) { continue }
+        $arquivosAmeaca[$arq] = $true
+        if (-not (Test-Path -LiteralPath $arq)) { Write-Log 'CRITICO' "Verificacao $($v.Tipo): o $($v.Motor) bloqueou $onde"; continue }
+        if ($estado -eq 'bloqueado' -and -not $interno) { Write-Log 'CRITICO' "Verificacao $($v.Tipo): o $($v.Motor) bloqueou $onde"; continue }
+        $sistema = $arq -like "$env:windir\*" -or $arq -like "$env:ProgramFiles\*" -or $arq -like "${env:ProgramFiles(x86)}\*"
+        if ($sistema) { Test-Alerta 'Ameaca no sistema' $arq "O $($v.Motor) apontou ameaca na verificacao $($v.Tipo) em $onde. Arquivo do sistema: nao foi movido. Rode a verificacao offline." }
+        else { Lock-ArquivoBaixado $arq "O $($v.Motor) encontrou ameaca na verificacao $($v.Tipo)$(if ($interno) { " dentro do compactado ($interno)" })" | Out-Null }
+    }
+    $n = $arquivosAmeaca.Count; $c = Get-ContagemVarredura; $total = $c.total
+    $dur = [Math]::Round(((Get-Date) - $v.Inicio).TotalMinutes, 1)
+    $conferidos = [Math]::Max(0, $c.feitos - $c.erros - $c.semMotor)
+    # Compactados com senha: ficam por último; o WebGuardian pede a senha (Step-SenhaCompactados)
+    $prot = @(Add-ProtegidosVarredura @(Get-ProtegidosVarredura) $v)
+    $info = @()
+    if ($c.compactados) { $info += "$($c.internos) arquivo(s) de dentro de $($c.compactados) compactado(s)" }
+    if ($c.grandes) { $info += "$($c.grandes) arquivo(s) acima de 64 MB conferidos no comeco e no fim" }
+    $resto = @()
+    if ($c.erros) { $resto += "$($c.erros) nao abriram (em uso ou sem permissao)" }
+    if ($c.naoAbertos) { $resto += "$($c.naoAbertos) .rar/.7z/.cab nao abertos$(if (-not [Guardiao.VarreduraAv]::WinRar) { ' (instale o WinRAR)' } else { ' (acima de 2 GB)' })" }
+    if ($c.bombas) { $resto += "$($c.bombas) parte(s) de compactado puladas (grandes ou suspeitas de zip-bomba)" }
+    $extra = ''
+    if ($info.Count) { $extra += " Inclui $($info -join '; ')." }
+    if ($resto.Count) { $extra += " Nao conferidos: $($resto -join '; ')." }
+    if ($prot.Count) { $extra += " $($prot.Count) compactado(s) com senha esperando a senha (ficaram por ultimo)." }
+    # Só vale como verificação feita se a base do antivírus respondeu em todos os arquivos abertos
+    $v.Confirmada = ($total -gt 0 -and $c.semMotor -eq 0 -and $c.feitos -ge $total)
     if ($n) {
-        $v.Resultado = "Concluida: $n ameaca(s) encontrada(s) pelo $($v.Motor). Veja a aba Decisoes."
-        Write-Log 'CRITICO' "Verificacao $($v.Tipo) pelo $($v.Motor) encontrou $n ameaca(s) em $total arquivos"
+        $v.Resultado = "Concluida em $dur min: $n ameaca(s) encontrada(s) pela base do $($v.Motor). Veja a aba Decisoes.$extra"
+        Write-Log 'CRITICO' "Verificacao propria $($v.Tipo) (base do $($v.Motor)) encontrou $n ameaca(s) em $conferidos de $total arquivos"
         Show-Alerta 'WebGuardian: ameaca encontrada' "A verificacao $($v.Tipo) encontrou $n ameaca(s). Abra o WebGuardian."
-    } else { $v.Resultado = "Concluida: nenhuma ameaca encontrada ($total arquivos conferidos pelo $($v.Motor))." }
+    } elseif (-not $v.Confirmada) {
+        $porque = "a base do $($v.Motor) deixou de responder em $($c.semMotor) arquivo(s)"; if ($total -eq 0) { $porque = 'nenhum arquivo foi encontrado para conferir' } elseif ($c.feitos -lt $total) { $porque = "so $($c.feitos) de $total arquivos foram conferidos" }
+        $v.Resultado = "A verificacao $($v.Tipo) NAO terminou direito: $porque. Rode de novo.$extra"
+        Write-Log 'ALERTA' "Verificacao propria $($v.Tipo) NAO confiavel: $porque"
+    } else { $v.Resultado = "Concluida em $dur min: nenhuma ameaca encontrada ($conferidos de $total arquivos conferidos com a base do $($v.Motor)).$extra" }
+    if ($prot.Count -and -not $v.Auto) { foreach ($p in $prot) { [void]$script:FilaSenha.Add($p.id) } }
+    elseif ($prot.Count) { Show-Alerta 'WebGuardian: compactados com senha' "A verificacao automatica achou $($prot.Count) compactado(s) com senha. Abra o WebGuardian (aba Defender) para digitar a senha e conferir." }
+}
+
+# ---------- Compactados com senha: conferidos por último, quando você digita a senha ----------
+$script:FilaSenha = New-Object System.Collections.ArrayList
+function Get-Protegidos { $l = @(); if (Test-Path $ArqProtegidos) { try { $j = Get-Content $ArqProtegidos -Raw -Encoding UTF8 | ConvertFrom-Json; $l = @($j) } catch { } }; return @($l | Where-Object { $_ }) }
+function Save-Protegidos($Lista) { ConvertTo-Json -InputObject @($Lista) -Depth 4 | Set-Content $ArqProtegidos -Encoding UTF8 }
+function Add-ProtegidosVarredura($Itens, $v) {
+    # Guarda os que esperam senha (sem repetir) e devolve os NOVOS desta verificação
+    $lista = New-Object System.Collections.ArrayList; foreach ($p in @(Get-Protegidos)) { [void]$lista.Add($p) }
+    $novos = @(); $prox = 1; foreach ($p in $lista) { if ([int]$p.id -ge $prox) { $prox = [int]$p.id + 1 } }
+    foreach ($it in @($Itens)) {
+        $arq, $interno = "$it" -split '\|', 2
+        if (@($lista | Where-Object { $_.arquivo -eq $arq -and $_.estado -eq 'aguardando' }).Count) { continue }
+        $p = [pscustomobject]@{ id = $prox; arquivo = $arq; interno = "$interno"; estado = 'aguardando'; quando = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'); resultado = ''; tipo = $v.Tipo }
+        $prox++; [void]$lista.Add($p); $novos += $p
+    }
+    Save-Protegidos @($lista | Select-Object -Last 50)
+    if ($novos.Count) { Write-Log 'INFO' "Verificacao $($v.Tipo): $($novos.Count) compactado(s) com senha ficaram por ultimo: $(@($novos | ForEach-Object { $_.arquivo }) -join '; ')" }
+    return $novos
+}
+
+function Read-SenhaNoWindows([string]$Arquivo) {
+    # Janela do PRÓPRIO monitor (Administrador): um programa comum não consegue ler nem digitar nela.
+    # Devolve a senha, '' (pular este) ou $null (pular todos). A senha não é gravada em lugar nenhum.
+    try {
+        Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+        $f = New-Object System.Windows.Forms.Form
+        $f.Text = 'WebGuardian - compactado com senha'; $f.TopMost = $true; $f.StartPosition = 'CenterScreen'
+        $f.FormBorderStyle = 'FixedDialog'; $f.MinimizeBox = $false; $f.MaximizeBox = $false; $f.ShowInTaskbar = $true
+        $f.ClientSize = New-Object System.Drawing.Size(540, 230); $f.Font = New-Object System.Drawing.Font('Segoe UI', 10); $f.Icon = [System.Drawing.SystemIcons]::Shield
+        $lb = New-Object System.Windows.Forms.Label
+        $lb.Text = "A verificacao terminou e deixou este compactado por ultimo porque ele tem senha:`n$Arquivo`n`nDigite a senha para o WebGuardian abrir (pelo WinRAR, numa pasta protegida) e conferir cada arquivo de dentro. A senha nao fica gravada."
+        $lb.SetBounds(16, 12, 508, 110); $f.Controls.Add($lb)
+        $tb = New-Object System.Windows.Forms.TextBox; $tb.UseSystemPasswordChar = $true; $tb.SetBounds(16, 128, 508, 28); $f.Controls.Add($tb)
+        $ok = New-Object System.Windows.Forms.Button; $ok.Text = 'Conferir'; $ok.SetBounds(206, 180, 100, 32); $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK; $f.Controls.Add($ok)
+        $pu = New-Object System.Windows.Forms.Button; $pu.Text = 'Pular este'; $pu.SetBounds(314, 180, 100, 32); $pu.DialogResult = [System.Windows.Forms.DialogResult]::Ignore; $f.Controls.Add($pu)
+        $pt = New-Object System.Windows.Forms.Button; $pt.Text = 'Pular todos'; $pt.SetBounds(422, 180, 102, 32); $pt.DialogResult = [System.Windows.Forms.DialogResult]::Abort; $f.Controls.Add($pt)
+        $f.AcceptButton = $ok; $f.CancelButton = $pu
+        $t = New-Object System.Windows.Forms.Timer; $t.Interval = 120000   # 2 min sem resposta: pula (continua na lista do painel)
+        $t.add_Tick({ $f.DialogResult = [System.Windows.Forms.DialogResult]::Ignore }.GetNewClosure()); $t.Start()
+        $f.add_Shown({ $f.Activate(); $tb.Focus() }.GetNewClosure())
+        $r = $f.ShowDialog(); $t.Stop(); $t.Dispose(); $senha = $tb.Text; $f.Dispose()
+        if ($r -eq [System.Windows.Forms.DialogResult]::OK -and $senha) { return $senha }
+        if ($r -eq [System.Windows.Forms.DialogResult]::Abort) { return $null }
+        return ''
+    } catch { Write-Log 'ALERTA' "Janela de senha falhou: $_"; return '' }
+}
+
+function Start-ConferirComSenha([int]$Id) {
+    # Pede a senha de UM compactado e começa a conferência dele numa tarefa à parte. Devolve uma mensagem.
+    if ($script:TarefaSenha) { return 'Ja estou conferindo outro compactado com senha. Aguarde terminar.' }
+    $lista = @(Get-Protegidos); $p = @($lista | Where-Object { [int]$_.id -eq $Id }) | Select-Object -First 1
+    if (-not $p) { return 'Item invalido.' }
+    if ($p.estado -ne 'aguardando') { return 'Esse compactado ja foi conferido.' }
+    if (-not (Test-Path -LiteralPath $p.arquivo)) { $p.estado = 'sumiu'; $p.resultado = 'O arquivo nao existe mais.'; Save-Protegidos $lista; return 'O arquivo nao existe mais.' }
+    $wr = Get-WinRarConfiavel
+    if (-not $wr) { return 'Para abrir compactados com senha, instale o WinRAR (em Arquivos de Programas) e tente de novo.' }
+    # Mesma pausa das confirmações: um programa com a chave do painel não consegue abrir janelas sem parar
+    if ((Get-Date) -lt $script:ConfPausaAte) { return "Aguarde $([math]::Ceiling(($script:ConfPausaAte - (Get-Date)).TotalSeconds)) s: houve pedidos seguidos sem resposta." }
+    $senha = Read-SenhaNoWindows $p.arquivo
+    if (-not $senha) {
+        $script:ConfRecusas++; $script:ConfPausaAte = (Get-Date).AddSeconds([math]::Min(600, 30 * [math]::Pow(2, $script:ConfRecusas - 1))); $script:ConfAvisouPausa = $false
+        if ($null -eq $senha) { $script:FilaSenha.Clear(); return 'Pulado: os compactados com senha continuam na lista (aba Defender).' }
+        return 'Pulado: o compactado continua na lista (aba Defender).'
+    }
+    $script:ConfRecusas = 0
+    New-Item -ItemType Directory -Force -Path $PastaExtracao | Out-Null
+    [Guardiao.VarreduraAv]::WinRar = $wr; [Guardiao.VarreduraAv]::PastaTemp = $PastaExtracao
+    $script:TarefaSenha = @{ Id = $Id; Inicio = Get-Date; Tarefa = [Guardiao.VarreduraAv]::ConferirComSenhaAsync($p.arquivo, $senha, 64) }
+    $senha = $null
+    Write-Log 'INFO' "Conferindo compactado com senha (#$Id): $($p.arquivo)"
+    return 'Conferindo o compactado com a senha digitada.'
+}
+
+function Step-SenhaCompactados {
+    # No laço do monitor: termina a conferência em andamento e, depois de uma verificação pedida, pede a próxima senha
+    $t = $script:TarefaSenha
+    if ($t) {
+        if (-not $t.Tarefa.IsCompleted) { return }
+        $script:TarefaSenha = $null
+        $lista = @(Get-Protegidos); $p = @($lista | Where-Object { [int]$_.id -eq [int]$t.Id }) | Select-Object -First 1
+        $c = $null; try { $c = $t.Tarefa.Result } catch { }
+        if ($p -and $c) {
+            $achou = @($c.Encontrados.ToArray()); $falha = @($c.Protegidos.ToArray())
+            if ($achou.Count) {
+                $p.estado = 'ameaca'; $p.resultado = "Ameaca dentro: $(@($achou | ForEach-Object { ("$_" -split '\|', 3)[2] }) -join ', ')"
+                Write-Log 'CRITICO' "Compactado com senha $($p.arquivo): $($p.resultado)"
+                if (Test-Path -LiteralPath $p.arquivo) { Lock-ArquivoBaixado $p.arquivo "O $MotorDefender encontrou ameaca dentro do compactado com senha" | Out-Null }
+                Show-Alerta 'WebGuardian: ameaca no compactado' "$([IO.Path]::GetFileName($p.arquivo)): $($p.resultado)"
+            } elseif ($falha.Count -and "$($falha[0])" -match '\|senha errada$') { $p.resultado = 'Senha errada. Tente de novo pela aba Defender.' }
+            elseif ($falha.Count) { $p.estado = 'erro'; $p.resultado = "Nao deu para abrir: $(("$($falha[0])" -split '\|', 2)[1] -replace '^erro:', '')" }
+            else { $p.estado = 'limpo'; $p.resultado = "Nenhuma ameaca: $($c.Internos) arquivo(s) de dentro conferidos com a base do $MotorDefender." }
+            Save-Protegidos $lista
+            Write-Log 'INFO' "Compactado com senha #$($p.id) ($($p.arquivo)): $($p.resultado)"
+        }
+        return
+    }
+    if ($script:FilaSenha.Count) {
+        $id = [int]$script:FilaSenha[0]; $script:FilaSenha.RemoveAt(0)
+        $m = Start-ConferirComSenha $id
+        if ($m -match 'instale o WinRAR') { $script:FilaSenha.Clear(); Show-Alerta 'WebGuardian: compactados com senha' 'Ficaram compactados com senha sem conferir. Instale o WinRAR para o WebGuardian poder abrir com a senha.' }
+    }
 }
 
 function Step-VarreduraAutomatica {
@@ -1116,10 +1472,7 @@ function Step-VarreduraAutomatica {
     if (((Get-Date) - $ultima).TotalHours -lt 24) { return }
     if ($script:Varredura -and -not $script:Varredura.Fim) { return }
     $agora = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
-    if (-not (Get-AntivirusSubstituto)) {
-        # Defender ativo e já fez a verificação rápida dele nas últimas 24 h: não repete
-        try { $q = (Get-MpComputerStatus -ErrorAction Stop).QuickScanEndTime; if ($q -and ((Get-Date) - $q).TotalHours -lt 24) { Set-Content $ArqVarreduraAuto $agora -Encoding ASCII; return } } catch { }
-    }
+    # Sempre a verificação PRÓPRIA do WebGuardian: não aproveita a que o Defender fez sozinho (pedido do Luiz, 30/11/2026)
     Set-Content $ArqVarreduraAuto $agora -Encoding ASCII
     Start-Varredura 'rapida' -Auto | Out-Null
 }
@@ -1748,8 +2101,42 @@ function Get-TextoConfirmacao([string]$Acao, [string]$Id, $Valor = $null) {
         'restaurarRede' { return 'Reconectar este PC a internet (religar Wi-Fi e cabo)?' }
         'pua'   { if ($Id -ne 'ligar') { return 'Desligar o BLOQUEIO de aplicativos indesejados do Defender (voltar ao modo so registro)?' } }
         'nuvem' { if ($Id -ne 'alto') { return 'Baixar o bloqueio na nuvem do Defender para o nivel padrao?' } }
+        # Reiniciar o PC e esconder listas também passam pela janela do Windows (antes só o painel confirmava)
+        'scanOffline'     { return "Reiniciar o computador AGORA para a verificacao offline do Defender?`nSalve seus arquivos antes." }
+        'limparAmeacas'   { return "Esconder do painel a lista de ameacas ja detectadas?`n(O historico oficial continua no Defender.)" }
+        'limparHistorico' { return "Limpar o historico de itens ja liberados ou apagados?`n(Os pendentes continuam.)" }
+        'esquecerCompactado' {
+            $p = @(Get-Protegidos | Where-Object { "$($_.id)" -eq $Id }) | Select-Object -First 1
+            if ($p) { return "Tirar da lista este compactado com senha SEM conferir o que tem dentro?`n$($p.arquivo)" } }
     }
     return $null
+}
+
+# Limite de confirmações: cada janela trava o laço do monitor por até 60 s. Um programa com a chave do painel
+# poderia pedir sem parar, deixando o monitor parado e cansando você até um clique errado em "Confirmar".
+# Por isso: depois de cada pedido não confirmado, novos pedidos são recusados por um tempo que dobra
+# (30 s, 60 s, 120 s... até 10 min). Uma confirmação zera a contagem.
+$script:ConfRecusas = 0
+$script:ConfPausaAte = [datetime]::MinValue
+$script:ConfAvisouPausa = $false
+function Confirm-AcaoSensivel([string]$Titulo, [string]$Texto, [string]$Origem) {
+    $agora = Get-Date
+    if ($agora -lt $script:ConfPausaAte) {
+        if (-not $script:ConfAvisouPausa) {
+            $script:ConfAvisouPausa = $true
+            Write-Log 'ALERTA' "Pedido de confirmacao recusado sem abrir janela ($Origem): muitos pedidos nao confirmados seguidos. Pausa ate $($script:ConfPausaAte.ToString('HH:mm:ss'))"
+        }
+        return 'pausa'
+    }
+    $ok = Confirm-NoWindows $Titulo $Texto
+    if ($ok) { $script:ConfRecusas = 0; $script:ConfPausaAte = [datetime]::MinValue; return 'sim' }
+    $script:ConfRecusas++
+    $seg = [math]::Min(600, 30 * [math]::Pow(2, $script:ConfRecusas - 1))
+    $script:ConfPausaAte = (Get-Date).AddSeconds($seg); $script:ConfAvisouPausa = $false
+    if ($script:ConfRecusas -ge 3) {
+        Write-Log 'ALERTA' "$($script:ConfRecusas) pedidos seguidos de acao sensivel sem confirmacao ($Origem). Se nao foi voce, algum programa pode estar usando o painel. Novos pedidos ficam recusados por $seg s"
+    }
+    return 'nao'
 }
 
 # ============ TRUQUES DE GOLPE NA CONFIGURAÇÃO: proxy, arquivo hosts, DNS, acesso remoto, firewall ============
@@ -2053,7 +2440,7 @@ function Step-PedidoAtualizacao {
         Show-Alerta 'WebGuardian: atualizacao recusada' "A pasta pedida nao e a versao oficial assinada. Nada foi instalado.`n$origem"
         return
     }
-    if (-not (Confirm-NoWindows 'Atualizar o WebGuardian?' "Versao instalada: $VersaoGuardiao  ->  nova: $($v.versao)`nAssinatura oficial conferida pelo WebGuardian instalado ($($v.impressao)).`nOrigem: $origem")) {
+    if ((Confirm-AcaoSensivel 'Atualizar o WebGuardian?' "Versao instalada: $VersaoGuardiao  ->  nova: $($v.versao)`nAssinatura oficial conferida pelo WebGuardian instalado ($($v.impressao)).`nOrigem: $origem" 'pedido de atualizacao') -ne 'sim') {
         Write-Log 'INFO' "Atualizacao para $($v.versao) cancelada na confirmacao"; return
     }
     # Copia para a pasta protegida, confere DE NOVO lá (ninguém troca no meio do caminho) e só então roda
@@ -2363,10 +2750,58 @@ function Step-Agente {
             }
         }
         if ((Get-Date) -ge $script:ProxAgenteConexoes) { $script:ProxAgenteConexoes = (Get-Date).AddSeconds(60); try { Test-ConexoesAgente } catch { } }
+        # Terminou uma verificação (pelo painel, pela conversa ou a automática): o agente confere também
+        if ($script:ConferirAgente) { $c = $script:ConferirAgente; $script:ConferirAgente = $null; try { [void](Invoke-ConferenciaAgente $c) } catch { } }
         $hoje = Get-Date -Format 'yyyy-MM-dd'
         if ((Get-Date).Hour -ge 12 -and -not (@($a.relatorios) | Where-Object { $_.data -eq $hoje })) { try { [void](New-RelatorioAgente) } catch { } }
     }
     if ($script:AgenteMudou) { Save-Agente }
+}
+
+# ---------- Conferência do agente (junto com cada verificação do antivírus) ----------
+function Get-SinaisInvasaoAgente {
+    # Os sinais que o agente confere por conta própria, além do antivírus. Devolve @{ problemas; ok; fontes }
+    $l = New-Object System.Collections.Generic.List[string]; $ok = New-Object System.Collections.Generic.List[string]; $f = @()
+    $ontem = (Get-Date).AddDays(-1).ToString('yyyy-MM-dd')
+    $rem = @(Get-Quarentena | Where-Object { $_.Tipo -eq 'IP' -and "$($_.Motivo)" -match 'BEM-SUCEDIDO' -and "$($_.Quando)" -ge $ontem })
+    if ($rem.Count) { $l.Add("Alguém entrou pela rede vindo da internet ($(@($rem | ForEach-Object { $_.Alvo }) -join ', ')). Troque a senha do Windows usando outro aparelho."); $f += @($rem | ForEach-Object { @{ tipo = 'análise'; id = "#$($_.Id)" } }) } else { $ok.Add('ninguém entrou pela rede vindo da internet') }
+    $linhas = @(@(Get-LinhasLogPeriodo 'ontem') + @(Get-LinhasLogPeriodo 'hoje'))
+    $erradas = @($linhas | Where-Object { $_ -match '\[Entrada\] Senha errada' }).Count
+    if ($erradas -ge 3) { $l.Add("$erradas senhas erradas na entrada do Windows desde ontem.") } else { $ok.Add('sem tentativas de senha em massa') }
+    $pend = @(Get-Quarentena | Where-Object { $_.Estado -eq 'ISOLADO' })
+    if ($pend.Count) { $l.Add("$($pend.Count) item(ns) isolado(s) esperando decisão: o que o WebGuardian pegou já está preso.") } else { $ok.Add('nada isolado esperando decisão') }
+    $cx = @(); try { $cx = Get-Cacheado 'conexoes' 8 { Get-ConexoesExternas }; $cx = @($cx | Where-Object { $_ -and $_.pid -and $_.suspeito }) } catch { }
+    if ($cx.Count) { $l.Add("Programa(s) suspeito(s) conectado(s) agora: $(@($cx | ForEach-Object { $_.nome }) -join ', ').") } else { $ok.Add('nenhum programa suspeito conectado') }
+    $remotos = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^(anydesk|teamviewer|rustdesk|ultraviewer|supremo|ammyy)' } | ForEach-Object { $_.ProcessName } | Select-Object -Unique)
+    if ($remotos.Count) { $l.Add("Programa de acesso remoto aberto: $($remotos -join ', '). Se você não abriu, feche e desinstale: é por ele que alguém controlaria o PC.") } else { $ok.Add('nenhum programa de acesso remoto aberto') }
+    try { $d = Get-Cacheado 'defender' 20 { Get-EstadoDefender }; if (-not $d.ok -and -not ($d.outro -and $d.outro.ligado)) { $l.Add('O antivírus está desligado.') } else { $ok.Add('antivírus ligado') } } catch { }
+    return @{ problemas = @($l); ok = @($ok); fontes = @($f) }
+}
+
+function Invoke-ConferenciaAgente($Info) {
+    # Roda sempre que uma verificação termina: o agente confere o resultado do antivírus e os sinais dele.
+    $s = Get-SinaisInvasaoAgente
+    $tipoTxt = 'rápida'; if ($Info.tipo -eq 'completa') { $tipoTxt = 'completa' }
+    $partes = New-Object System.Collections.Generic.List[string]
+    if (-not $Info.confirmada) { $partes.Add("a verificação $tipoTxt NÃO terminou de verdade; rode de novo") }
+    elseif ("$($Info.resultado)" -match 'ameaca\(s\) encontrada') { $partes.Add("a verificação $tipoTxt encontrou ameaça") }
+    $semSenha = @(Get-Protegidos | Where-Object { $_.estado -eq 'aguardando' }).Count
+    if ($semSenha) { $partes.Add("$semSenha compactado(s) com senha ainda sem conferir (aba Antivírus, botão Conferir com senha)") }
+    foreach ($p in $s.problemas) { $partes.Add($p) }
+    if ($partes.Count) {
+        $msg = "Conferencia depois da verificacao $($Info.tipo): $(@($partes) -join ' | ')"
+        Write-LogAgente 'ALERTA' $msg
+    } else {
+        $msg = "Conferencia depois da verificacao $($Info.tipo): tudo certo ($(@($s.ok) -join ', '))"
+        Write-LogAgente 'INFO' $msg
+    }
+    $a = Get-Agente
+    $a.alertas = @($a.alertas) + [pscustomobject]@{ quando = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'); nivel = $(if ($partes.Count) { 'ALERTA' } else { 'INFO' }); msg = "[Agente] $msg"
+                                                    titulo = "Conferência do agente (verificação $tipoTxt)"; veredito = $(if ($partes.Count) { 'atencao' } else { 'info' }); explicacao = $(if ($partes.Count) { @($partes) -join ' ' } else { 'O antivírus terminou sem ameaças e eu não vi sinal de invasão.' }) }
+    Add-PropAgente $a 'ultimaConferencia' $null
+    $a.ultimaConferencia = @{ quando = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'); tipo = $Info.tipo; confirmada = [bool]$Info.confirmada; problemas = @($partes) }
+    $script:AgenteMudou = $true
+    return @{ problemas = @($partes); ok = @($s.ok) }
 }
 
 # ---------- Relatórios ----------
@@ -2567,6 +3002,8 @@ $IntencoesAgente = [ordered]@{
     hoje          = 'aconteceu:4 acontecendo:3 ocorreu:4 ocorrido:3 resumo:4 relatorio:4 novidade:4 novidades:4 eventos:3 movimento:2 balanco:3 historico:3 registro:2 registros:2 log:3'
     ultimo_alerta = 'alerta:3 alertas:2 aviso:3 avisos:2 notificacao:4 notificacoes:3 apareceu:3 popup:4 pop_up:4 janelinha:3 ultimo:1 ultima:1 ultimo_alerta:4 ultimo_aviso:4 o_que_foi_isso:4 que_aviso:3 que_alerta:3'
     conexoes      = 'conect:4 conexao:4 conexoes:4 internet:2 online:2 transmit:3 enviando:3 mandando_dados:4 baixando:2 trafego:3 dados:1 programas:1 programa:1 servidor:1 site:1 sites:1'
+    varrer_completa = 'antivirus_completo:7 varredura_total:7 verificacao_total:7 varredura_completa:8 verificacao_completa:8 scan_completo:8 analise_completa:7 varre_tudo:7 verifica_tudo:7 verificar_tudo:7 escaneia_tudo:7 escanear_tudo:7'
+    varrer_rapida = 'varredura_rapida:7 verificacao_rapida:7 scan_rapido:7 faz_uma_varredura:6 faca_uma_varredura:6 fazer_uma_varredura:6 roda_uma_varredura:6 rode_uma_varredura:6 rodar_uma_varredura:6 inicia_uma_varredura:6 iniciar_uma_varredura:6 faz_uma_verificacao:6 faca_uma_verificacao:6 roda_o_antivirus:6 rode_o_antivirus:6 rodar_o_antivirus:6 passa_o_antivirus:6 passar_o_antivirus:6 escaneia_o_pc:6 escanear_o_pc:6 verifica_o_pc:6 verificar_o_pc:6 procura_virus:6 procurar_virus:6 procure_virus:6 faz_um_scan:6 faca_um_scan:6 varre_o_pc:6 varrer_o_pc:6'
     antivirus     = 'antivirus:4 defender:4 virus:3 avast:4 kaspersky:4 norton:4 mcafee:4 avg:4 eset:4 bitdefender:4 protecao:2 malware:3 varredura:3 verificacao:2 escanear:3 escaneamento:3 scan:3 tempo_real:3'
     bloqueios     = 'bloque:3 bloqueado:4 bloqueados:4 firewall:4 ip:4 ips:4 endereco:3 enderecos:3 banido:3'
     dispositivos  = 'teclado:4 pendrive:4 pen_drive:4 usb:4 mouse:2 celular:3 dispositivo:4 dispositivos:4 hd_externo:4 aparelho:2 aparelhos:2 porta:2 plugue:3 pluguei:3 espetei:3 conectei:1'
@@ -2579,11 +3016,13 @@ $ConversaAgente = @('nao_fui_eu', 'fui_eu', 'saudacao', 'agradece', 'sim', 'nao'
 $PerguntaIntencao = @{ status = 'Está tudo bem?'; incidente = 'Fui invadido?'; senha = 'Preciso trocar alguma senha?'; entradas = 'Quem entrou no PC hoje?'
     decisoes = 'Tem decisão pendente?'; acoes = 'O que você fez sozinho?'; hoje = 'O que aconteceu hoje?'; ultimo_alerta = 'Qual foi o último aviso?'
     conexoes = 'Quais programas estão conectados?'; antivirus = 'Como está o antivírus?'; bloqueios = 'Tem IP bloqueado?'; dispositivos = 'Que dispositivos USB estão ligados?'
-    rede = 'Por que estou sem internet?'; controle = 'Qual é a minha autonomia?'; ajuda = 'O que você sabe fazer?' }
+    rede = 'Por que estou sem internet?'; controle = 'Qual é a minha autonomia?'; ajuda = 'O que você sabe fazer?'
+    varrer_rapida = 'Faz uma varredura rápida'; varrer_completa = 'Faz uma varredura completa' }
 $AssuntoIntencao = @{ status = 'a situação geral do PC'; incidente = 'sinais de invasão'; senha = 'trocar senhas'; entradas = 'quem entrou no PC'
     decisoes = 'as decisões pendentes'; acoes = 'o que eu fiz sozinho'; hoje = 'o que aconteceu'; ultimo_alerta = 'o último aviso'
     conexoes = 'os programas conectados à internet'; antivirus = 'o antivírus'; bloqueios = 'os endereços bloqueados'; dispositivos = 'os dispositivos USB'
-    rede = 'a internet desconectada'; controle = 'a minha autonomia'; ajuda = 'o que eu sei fazer' }
+    rede = 'a internet desconectada'; controle = 'a minha autonomia'; ajuda = 'o que eu sei fazer'
+    varrer_rapida = 'rodar uma verificação rápida do antivírus'; varrer_completa = 'rodar uma verificação completa do antivírus' }
 # Programas que as pessoas costumam perguntar
 $ProgramasAgente = [ordered]@{
     'anydesk|teamviewer|rustdesk|ultraviewer|supremo|ammyy' = 'é um programa de acesso remoto: deixa outra pessoa ver e controlar o seu PC. Golpistas pedem para instalar dizendo ser do banco ou do suporte. Se alguém pediu por telefone, feche, desinstale e não passe nenhum código.'
@@ -2842,28 +3281,34 @@ function Get-RespostaIntencaoAgente([string]$Int, $Ent, [string]$Ref, [bool]$Det
             return New-RespostaAgente "$oi $($r1[0]) Em que posso ajudar?" @() 'status' '' 'hoje' @('O que aconteceu hoje?', 'Tem decisão pendente?', 'O que você sabe fazer?')
         }
         'incidente' {
-            $l = New-Object System.Collections.Generic.List[string]; $ok = New-Object System.Collections.Generic.List[string]; $f = @()
-            $ontem = (Get-Date).AddDays(-1).ToString('yyyy-MM-dd')
-            $rem = @(Get-Quarentena | Where-Object { $_.Tipo -eq 'IP' -and "$($_.Motivo)" -match 'BEM-SUCEDIDO' -and "$($_.Quando)" -ge $ontem })
-            if ($rem.Count) { $l.Add("Alguém entrou pela rede vindo da internet ($(@($rem | ForEach-Object { $_.Alvo }) -join ', ')). Troque a senha do Windows usando outro aparelho."); $f += @($rem | ForEach-Object { @{ tipo = 'análise'; id = "#$($_.Id)" } }) } else { $ok.Add('ninguém entrou pela rede vindo da internet') }
-            $linhas = @(@(Get-LinhasLogPeriodo 'ontem') + @(Get-LinhasLogPeriodo 'hoje'))
-            $erradas = @($linhas | Where-Object { $_ -match '\[Entrada\] Senha errada' }).Count
-            if ($erradas -ge 3) { $l.Add("$erradas senhas erradas na entrada do Windows desde ontem.") } else { $ok.Add('sem tentativas de senha em massa') }
-            $pend = @(Get-Quarentena | Where-Object { $_.Estado -eq 'ISOLADO' })
-            if ($pend.Count) { $l.Add("$($pend.Count) item(ns) isolado(s) esperando decisão: o que o WebGuardian pegou já está preso.") } else { $ok.Add('nada isolado esperando decisão') }
-            $cx = @(); try { $cx = Get-Cacheado 'conexoes' 8 { Get-ConexoesExternas }; $cx = @($cx | Where-Object { $_ -and $_.pid -and $_.suspeito }) } catch { }
-            if ($cx.Count) { $l.Add("Programa(s) suspeito(s) conectado(s) agora: $(@($cx | ForEach-Object { $_.nome }) -join ', ').") } else { $ok.Add('nenhum programa suspeito conectado') }
-            $remotos = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^(anydesk|teamviewer|rustdesk|ultraviewer|supremo|ammyy)' } | ForEach-Object { $_.ProcessName } | Select-Object -Unique)
-            if ($remotos.Count) { $l.Add("Programa de acesso remoto aberto: $($remotos -join ', '). Se você não abriu, feche e desinstale: é por ele que alguém controlaria o PC.") }
-            try { $d = Get-Cacheado 'defender' 20 { Get-EstadoDefender }; if (-not $d.ok -and -not ($d.outro -and $d.outro.ligado)) { $l.Add('O antivírus está desligado.') } else { $ok.Add('antivírus ligado') } } catch { }
-            if (Test-Path $ArqRede) { $ok.Add('a internet já está desconectada') }
+            $s = Get-SinaisInvasaoAgente
+            $l = @($s.problemas); $ok = @($s.ok); $f = @($s.fontes)
+            if (Test-Path $ArqRede) { $ok += 'a internet já está desconectada' }
             if ($l.Count) {
                 $txt = "Vamos conferir juntos. Encontrei pontos que pedem atenção:`n$(@($l | ForEach-Object { "• $_" }) -join "`n")"
                 if (-not (Test-Path $ArqRede)) { $txt += "`nSe acha que alguém está mexendo no PC agora, use Desconectar da internet no topo do painel: ninguém de fora continua conectado." }
             } else {
                 $txt = "Calma, vamos conferir juntos. Não encontrei sinal de invasão desde ontem: $($ok -join ', ').`nSe o mouse mexer sozinho ou abrirem janelas que você não abriu, use Desconectar da internet no topo do painel e me chame de novo."
             }
-            return New-RespostaAgente $txt $f 'incidente' '' '' @('Quem entrou no PC hoje?', 'Quais programas estão conectados?', 'Preciso trocar alguma senha?')
+            # Se necessário: ofereço a verificação do antivírus (o "sim" responde à oferta)
+            $v = $script:Varredura
+            if (-not ($v -and -not $v.Fim)) {
+                $txt += "`nQuer que eu rode uma verificação rápida do antivírus agora? (Se quiser a completa, diga ""faz uma varredura completa"".)"
+                return New-RespostaAgente $txt $f 'incidente' '' 'varrer_rapida' @('Sim', 'Faz uma varredura completa', 'Quais programas estão conectados?')
+            }
+            return New-RespostaAgente $txt $f 'incidente' '' '' @('Como está a verificação?', 'Quais programas estão conectados?', 'Preciso trocar alguma senha?')
+        }
+        { $_ -in 'varrer_rapida', 'varrer_completa' } {
+            $tipo = 'rapida'; if ($Int -eq 'varrer_completa') { $tipo = 'completa' }
+            $v = $script:Varredura
+            if ($v -and -not $v.Fim) {
+                $e = Get-EstadoVarredura
+                return New-RespostaAgente "Já tem uma verificação $($v.Tipo) rodando ($($e.pct)%$(if ($e.estimado) { ', estimado' })). Quando ela terminar, eu confiro o resultado com o antivírus e faço a minha conferência." @() 'antivirus' '' '' @('Como está a verificação?')
+            }
+            $r = Start-Varredura $tipo
+            Write-LogAgente 'INFO' "Verificacao $tipo iniciada a pedido do usuario na conversa"
+            $txt = "$r`nQuando terminar, eu confiro com o próprio antivírus se ela foi até o fim e faço a minha conferência (entradas, programas conectados, acesso remoto, itens isolados). O resultado aparece aqui e em Agente IA."
+            return New-RespostaAgente $txt @() 'antivirus' '' '' @('Como está a verificação?')
         }
         'senha' {
             $l = New-Object System.Collections.Generic.List[string]
@@ -2941,6 +3386,15 @@ function Get-RespostaIntencaoAgente([string]$Int, $Ent, [string]$Ref, [bool]$Det
             return New-RespostaAgente $txt @() 'conexoes' $ref '' @(if ($cx.Count -gt $lim) { 'Mostra todos' })
         }
         'antivirus' {
+            # Verificação em andamento ou que acabou de terminar: é o que a pessoa quer saber primeiro
+            $e = $null; try { $e = Get-EstadoVarredura } catch { }
+            if ($e) {
+                $uc = $a.ultimaConferencia
+                if ($e.ativo) { return New-RespostaAgente "Verificação $($e.tipo) em andamento: $($e.pct)%$(if ($e.estimado) { ' (estimado pelo tempo da última)' }), faltam cerca de $([Math]::Ceiling($e.restante / 60)) min. Quando terminar, eu confiro com o antivírus se ela foi até o fim." @() 'antivirus' }
+                $txt = "Última verificação $($e.tipo): $($e.resultado)"
+                if ($uc -and $uc.problemas -and @($uc.problemas).Count) { $txt += "`nMinha conferência: $(@($uc.problemas) -join ' ')" } elseif ($uc) { $txt += "`nMinha conferência: não vi sinal de invasão." }
+                return New-RespostaAgente $txt @() 'antivirus'
+            }
             $d = Get-Cacheado 'defender' 20 { Get-EstadoDefender }
             if ($d.outro -and $d.outro.ligado -and -not $d.ok) { return New-RespostaAgente "Quem protege o PC é o $($d.outro.nome)$(if (-not $d.outro.emDia) { ', mas a base dele está desatualizada' }). O Defender fica desligado quando outro antivírus está ligado, o que é normal." @() 'antivirus' }
             if ($d.ok) { return New-RespostaAgente "O Defender está ligado. Base de vírus atualizada em $($d.assinaturas); última verificação rápida: $(if ($d.ultimaRapida) { $d.ultimaRapida } else { 'nunca' })." @() 'antivirus' }
@@ -2977,7 +3431,7 @@ function Get-RespostaIntencaoAgente([string]$Int, $Ent, [string]$Ref, [bool]$Det
             $txt = "Estou no modo $nm$(if ($a.pausado) { ' e PAUSADO' }). Para mudar, use Agente IA > Autonomia; pausar e desligar regras pedem a confirmação do Windows, por isso não faço isso pela conversa."
             return New-RespostaAgente $txt @() 'controle'
         }
-        'ajuda' { return New-RespostaAgente "Posso ajudar com: se está tudo bem, o que aconteceu hoje, ontem ou na semana (ou numa hora: ""o que houve às 14h?""), decisões pendentes, se você precisa trocar alguma senha, quem entrou no PC, programas conectados, um programa ou IP específico (""o anydesk está aberto?""), antivírus, IPs bloqueados, dispositivos USB, o que eu fiz sozinho e o que significa um termo (ex.: ""o que é proxy?"").`nEntendo erros de digitação e perguntas de seguimento (""e ontem?"", ""por quê?"", ""fui eu""). Eu funciono só neste PC, por regras, sem internet." @() 'ajuda' '' '' @('Está tudo bem?', 'O que aconteceu hoje?', 'Fui invadido?') }
+        'ajuda' { return New-RespostaAgente "Posso ajudar com: se está tudo bem, o que aconteceu hoje, ontem ou na semana (ou numa hora: ""o que houve às 14h?""), decisões pendentes, se você precisa trocar alguma senha, quem entrou no PC, programas conectados, um programa ou IP específico (""o anydesk está aberto?""), antivírus, rodar uma verificação (""faz uma varredura rápida"" ou ""completa""; no fim eu confiro com o antivírus e faço a minha conferência), IPs bloqueados, dispositivos USB, o que eu fiz sozinho e o que significa um termo (ex.: ""o que é proxy?"").`nEntendo erros de digitação e perguntas de seguimento (""e ontem?"", ""por quê?"", ""fui eu""). Eu funciono só neste PC, por regras, sem internet." @() 'ajuda' '' '' @('Está tudo bem?', 'O que aconteceu hoje?', 'Fui invadido?') }
     }
     return $null
 }
@@ -3149,9 +3603,9 @@ function Get-EstadoPainel {
     $scan = ''
     if ($varr -and $varr.ativo) {
         $resta = [Math]::Ceiling($varr.restante / 60)
-        $scan = "Verificacao $($varr.tipo) do Defender: $($varr.pct)% (estimado)"
-        if ($varr.finalizando) { $scan += ' - finalizando...' } else { $scan += " - faltam cerca de $resta min" }
-    } elseif ($script:JobScan -and $script:JobScan.State -eq 'Running') { $scan = 'Verificacao do Defender em andamento...' }
+        $scan = "Verificacao $($varr.tipo) do WebGuardian (base do $($varr.motor)): $($varr.pct)% - $($varr.feitos) de $($varr.total) arquivos"
+        if ($varr.listando) { $scan = "Verificacao $($varr.tipo) do WebGuardian: listando arquivos ($($varr.total) ate agora)" } elseif ($resta) { $scan += " - faltam cerca de $resta min" }
+    }
 
     return @{
         agora       = (Get-Date -Format 'dd/MM/yyyy HH:mm:ss')
@@ -3161,6 +3615,9 @@ function Get-EstadoPainel {
         redeIsolada = (Test-Path $ArqRede)
         scan        = $scan
         varredura   = $varr
+        compactadosSenha = @(Get-Protegidos | Select-Object -Last 20 | ForEach-Object { @{ id = [int]$_.id; arquivo = "$($_.arquivo)"; interno = "$($_.interno)"; estado = "$($_.estado)"; resultado = "$($_.resultado)"; quando = "$($_.quando)" } })
+        conferindoSenha = [bool]$script:TarefaSenha
+        winrar      = [bool](Get-Cacheado 'winrar' 60 { Get-WinRarConfiavel })
         downloads   = @(Get-DownloadsPainel)
         baseAtualizando = [bool]($script:AtualizacaoDef -and -not $script:AtualizacaoDef.Fim)
         sessao      = Get-InfoSessao
@@ -3356,9 +3813,16 @@ function Invoke-PedidoPainel($ctx) {
             $id = "$($corpo.id)"; $acaoPedida = "$($corpo.acao)"; $valor = $corpo.valor
             # Ações sensíveis só acontecem depois da confirmação na janela do Windows aberta pelo monitor
             $textoConf = Get-TextoConfirmacao $acaoPedida $id $valor
-            if ($textoConf -and -not (Confirm-NoWindows 'Confirme no WebGuardian' $textoConf)) {
-                Write-Log 'ALERTA' "Acao '$acaoPedida' ($id) pedida pelo painel NAO confirmada na janela do Windows"
-                Send-Resposta $ctx 200 'application/json; charset=utf-8' (ConvertTo-Json -InputObject @{ mensagem = 'Cancelado: a acao nao foi confirmada na janela do Windows.' } -Compress); return
+            if ($textoConf) {
+                $conf = Confirm-AcaoSensivel 'Confirme no WebGuardian' $textoConf "painel: $acaoPedida"
+                if ($conf -eq 'pausa') {
+                    $falta = [math]::Max(1, [math]::Ceiling(($script:ConfPausaAte - (Get-Date)).TotalSeconds))
+                    Send-Resposta $ctx 200 'application/json; charset=utf-8' (ConvertTo-Json -InputObject @{ mensagem = "Aguarde $falta s: houve pedidos seguidos sem confirmacao. Depois tente de novo." } -Compress); return
+                }
+                if ($conf -ne 'sim') {
+                    Write-Log 'ALERTA' "Acao '$acaoPedida' ($id) pedida pelo painel NAO confirmada na janela do Windows"
+                    Send-Resposta $ctx 200 'application/json; charset=utf-8' (ConvertTo-Json -InputObject @{ mensagem = 'Cancelado: a acao nao foi confirmada na janela do Windows.' } -Compress); return
+                }
             }
             $msg = switch ($acaoPedida) {
                 'exportar'        { Export-Relatorio }
@@ -3369,6 +3833,8 @@ function Invoke-PedidoPainel($ctx) {
                 'restaurarRede'   { Invoke-RestaurarRede }
                 'scanRapido'      { Start-Varredura 'rapida' }
                 'scanCompleto'    { Start-Varredura 'completa' }
+                'senhaCompactado' { $n = 0; if ([int]::TryParse($id, [ref]$n)) { Start-ConferirComSenha $n } else { 'Item invalido.' } }
+                'esquecerCompactado' { $n = 0; if ([int]::TryParse($id, [ref]$n)) { $l2 = @(Get-Protegidos | Where-Object { [int]$_.id -ne $n }); Save-Protegidos $l2; 'Tirado da lista.' } else { 'Item invalido.' } }
                 'atualizarDef'    { Start-AtualizacaoDefender 'pedido no painel' }
                 'limparDownloads' { Clear-DownloadsVerificados }
                 'limparAmeacas'   { (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') | Set-Content $ArqAmeacasOcultas -Encoding ASCII
@@ -3901,6 +4367,7 @@ switch ($PSCmdlet.ParameterSetName) {
                 try { Test-Dispositivos } catch { }          # pendrive, teclado, celular, rede USB
                 try { Step-AvisoVersao  } catch { }          # 1x por dia: versão nova no GitHub oficial?
                 try { Get-EstadoVarredura | Out-Null } catch { }   # registra o fim da verificação mesmo com o painel fechado
+                try { Step-SenhaCompactados } catch { }            # compactados com senha: por último, pede a senha
                 try { Step-AtualizacaoDefender } catch { Write-Log 'INFO' "Erro na atualizacao do Defender: $_" }   # base sempre em dia
                 if ((Get-Date) -ge $script:ProxAutenticidade) { try { Update-Autenticidade } catch { } }   # arquivos instalados intactos?
                 try { Step-VarreduraAutomatica } catch { Write-Log 'INFO' "Erro na verificacao automatica: $_" }   # 1x por dia, sem abrir nada

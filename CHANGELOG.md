@@ -2,6 +2,34 @@
 
 Cada versão é publicada em [Releases](https://github.com/LuizZanchetta/WebGuardian/releases) com a etiqueta `vX.Y.Z`. Toda versão oficial é assinada digitalmente: a impressão digital precisa ser **`WG-D0C5-ACA9-5777-6D53-ED11`**.
 
+## 2.2.0 — 2026-11-30
+
+**Verificação própria do WebGuardian, que abre compactados, e o agente conferindo junto**
+
+### Verificação rápida e completa
+- **A verificação agora é do próprio WebGuardian.** Ele abre cada arquivo e confere o conteúdo com a base de vírus do Microsoft Defender (ou do antivírus que estiver no lugar dele), pela interface do Windows feita para isso (AMSI). Não pede mais a verificação do Defender e não aproveita uma que o Defender já fez.
+- **Corrigido:** a verificação completa podia aparecer como "concluída, nenhuma ameaça" em segundos sem ter terminado. Agora ela só aparece como concluída quando a base respondeu em todos os arquivos. Se não, aparece "não terminou direito, rode de novo".
+- **Porcentagem real**, pelos arquivos conferidos ("250 de 1000 arquivos"), e o tempo que levou no resultado.
+- **Vírus renomeado:** além da extensão, o WebGuardian olha o começo de cada arquivo. Um "foto.jpg" que na verdade é um programa ou um compactado também é conferido.
+- **Arquivos grandes:** acima de 64 MB, confere o começo (64 MB) e o fim (16 MB). Isso pega o truque de "inflar" o vírus com lixo para o antivírus desistir.
+- **Compactados:** abre `.zip` sozinho e confere cada arquivo de dentro, até 2 níveis de zip dentro de zip, com limites contra "zip-bomba". Com o **WinRAR** instalado, abre também `.rar`, `.7z` e `.cab`. Ele só usa o WinRAR de Arquivos de Programas assinado pela win.rar GmbH e extrai numa pasta protegida, apagada logo depois.
+- **Compactados com senha ficam por último:** no fim da verificação, o WebGuardian pede a senha numa janela do Windows, um compactado por vez, com "Pular este" e "Pular todos". A senha não fica gravada. Os que você pular continuam na aba Antivírus, em "Compactados com senha".
+- Confere 3 arquivos ao mesmo tempo, com prioridade baixa, para não pesar no PC.
+- A verificação automática diária roda sempre, mesmo que o Defender tenha feito a dele.
+
+### Agente
+- **Peça pela conversa:** "faz uma varredura rápida", "faz uma varredura completa", "roda o antivírus", "verifica tudo". Se você disser que acha que foi invadido, ele oferece a verificação. Sozinho, ele não inicia nenhuma.
+- **No fim de toda verificação, o agente confere também:** se ela foi até o fim, entradas pela rede, senhas erradas, programas suspeitos conectados, acesso remoto aberto, itens isolados e compactados com senha ainda sem conferir.
+
+### Segurança do painel
+- Reiniciar para a verificação offline, limpar a lista de ameaças, limpar o histórico e tirar um compactado com senha da lista agora pedem a confirmação do Windows.
+- Depois de cada pedido não confirmado, novos pedidos são recusados por um tempo que dobra (30 s, 60 s… até 10 min). Assim um programa não consegue abrir janelas sem parar até alguém clicar errado.
+
+### Limites
+- A completa confere os tipos de arquivo que podem levar vírus (programas, scripts, documentos, compactados, PDF…), escolhidos pela extensão ou pelo conteúdo. Fotos e vídeos de verdade ficam de fora.
+- O meio de arquivos enormes (acima de 80 MB) fica só com a proteção em tempo real.
+- Arquivos que estão só na nuvem do OneDrive não são baixados para conferir.
+
 ## 2.1.1 — 2026-11-26
 
 **Converse com o agente de qualquer aba, pelo ícone flutuante**
