@@ -40,6 +40,9 @@ $Nucleo = @(
     'app/WebGuardianApp.cs', 'app/compilar.ps1', 'app/app.manifest', 'app/webguardian.ico',
     'ferramentas/assinar-versao.ps1'
 )
+# O Vigia faz parte da versão oficial (2.2.0), num manifesto assinado À PARTE (ASSINATURA\vigia.json/.sig):
+# as versões antigas só conhecem o manifesto principal e continuam conseguindo atualizar.
+$NucleoVigia = @('vigia/Vigia.ps1', 'vigia/PAUSAR VIGIA.bat', 'vigia/LIMPAR BLOQUEIOS DO VIGIA.bat')
 
 # Usa EXATAMENTE as mesmas funções de conferência do WebGuardian.ps1 (mesmo cálculo dos dois lados)
 $scriptWG = Join-Path (Split-Path $PSScriptRoot) 'WebGuardian.ps1'
@@ -130,6 +133,24 @@ switch ($PSCmdlet.ParameterSetName) {
             $conf = Test-Autenticidade $dirAss $pasta
             if ($conf.estado -ne 'oficial') { throw "Conferencia falhou em ${pasta}: $($conf.estado) $($conf.problemas -join '; ')" }
             Write-Host "Assinado: $pasta  (versao $versao, $($conf.conferidos) arquivos, $($conf.impressao))" -ForegroundColor Green
+            # Vigia: manifesto à parte, mesma chave e mesma versão (eles são lançados e atualizados juntos)
+            if (Test-Path -LiteralPath (Join-Path $pasta 'vigia\Vigia.ps1')) {
+                $lv = foreach ($n in $NucleoVigia) {
+                    $cam = Join-Path $pasta ($n -replace '/', '\')
+                    if (-not (Test-Path -LiteralPath $cam)) { throw "Falta o arquivo $n em $pasta" }
+                    '    "{0}": "{1}"' -f $n, (Get-HashWG $cam)
+                }
+                $jv = "{`n  `"produto`": `"WebGuardian Vigia`",`n  `"versao`": `"$versao`",`n  `"fonteOficial`": `"$FonteOficial`",`n" +
+                      "  `"impressaoDigital`": `"$(Get-ImpressaoDigital $ChavePublicaOficial)`",`n  `"assinadoEm`": `"$(Get-Date -Format 'yyyy-MM-dd HH:mm')`",`n" +
+                      "  `"arquivos`": {`n" + ($lv -join ",`n") + "`n  }`n}`n"
+                $bv = [Text.Encoding]::UTF8.GetBytes($jv)
+                [IO.File]::WriteAllBytes((Join-Path $dirAss 'vigia.json'), $bv)
+                [IO.File]::WriteAllText((Join-Path $dirAss 'vigia.sig'), [Convert]::ToBase64String($rsa.SignData((Get-BytesCanonicos $bv), 'SHA256')) + "`n")
+                $rv = New-Object Security.Cryptography.RSACryptoServiceProvider; $rv.PersistKeyInCsp = $false; $rv.FromXmlString($ChavePublicaOficial)
+                $okv = $rv.VerifyData((Get-BytesCanonicos $bv), 'SHA256', [Convert]::FromBase64String((Get-Content -LiteralPath (Join-Path $dirAss 'vigia.sig') -Raw).Trim())); $rv.Dispose()
+                if (-not $okv) { throw "Conferencia da assinatura do Vigia falhou em $pasta" }
+                Write-Host "Assinado: Vigia em $pasta  (versao $versao, $(@($NucleoVigia).Count) arquivos)" -ForegroundColor Green
+            }
         }
     }
     'Exportar' {

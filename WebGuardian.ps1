@@ -108,11 +108,12 @@ function Get-ImpressaoDigital([string]$ChaveXml) {
     $sha.Dispose()
     return 'WG-' + ((0..4 | ForEach-Object { $h.Substring($_ * 4, 4) }) -join '-')
 }
-function Test-Autenticidade([string]$DirAssinatura, [string]$Raiz, [hashtable]$Mapa = $null) {
+function Test-Autenticidade([string]$DirAssinatura, [string]$Raiz, [hashtable]$Mapa = $null, [string]$Nome = 'manifesto') {
     # $Mapa (arquivos instalados): nome no manifesto -> caminho real. Sem $Mapa: confere a pasta $Raiz inteira.
+    # $Nome: 'manifesto' (o WebGuardian) ou 'vigia' (o Vigia, num manifesto à parte com a mesma chave)
     $r = [ordered]@{ estado = 'sem-assinatura'; versao = ''; assinadoEm = ''; fonte = $FonteOficial
-                     impressao = (Get-ImpressaoDigital $ChavePublicaOficial); problemas = @(); conferidos = 0 }
-    $arqM = Join-Path $DirAssinatura 'manifesto.json'; $arqS = Join-Path $DirAssinatura 'manifesto.sig'
+                     impressao = (Get-ImpressaoDigital $ChavePublicaOficial); problemas = @(); conferidos = 0; arquivos = $null }
+    $arqM = Join-Path $DirAssinatura "$Nome.json"; $arqS = Join-Path $DirAssinatura "$Nome.sig"
     if (-not (Test-Path -LiteralPath $arqM) -or -not (Test-Path -LiteralPath $arqS)) {
         $r.problemas = @('Sem a assinatura oficial (falta a pasta ASSINATURA)'); return [pscustomobject]$r
     }
@@ -132,10 +133,11 @@ function Test-Autenticidade([string]$DirAssinatura, [string]$Raiz, [hashtable]$M
         return [pscustomobject]$r
     }
     $man = [Text.Encoding]::UTF8.GetString($bytesM).TrimStart([char]0xFEFF) | ConvertFrom-Json
-    $r.versao = "$($man.versao)"; $r.assinadoEm = "$($man.assinadoEm)"
+    $r.versao = "$($man.versao)"; $r.assinadoEm = "$($man.assinadoEm)"; $r.arquivos = $man.arquivos
     $probs = New-Object System.Collections.Generic.List[string]
     $nomes = @($man.arquivos.PSObject.Properties | ForEach-Object Name)
-    if ($nomes -notcontains 'WebGuardian.ps1') { $probs.Add('Manifesto sem o WebGuardian.ps1') }
+    if ($Nome -eq 'manifesto' -and $nomes -notcontains 'WebGuardian.ps1') { $probs.Add('Manifesto sem o WebGuardian.ps1') }
+    if ($Nome -eq 'vigia' -and "$($man.produto)" -ne 'WebGuardian Vigia') { $probs.Add('Manifesto do Vigia com produto errado') }
     foreach ($p in $man.arquivos.PSObject.Properties) {
         if ($Mapa) { if (-not $Mapa.ContainsKey($p.Name)) { continue }; $cam = $Mapa[$p.Name] }
         else { $cam = Join-Path $Raiz ($p.Name -replace '/', '\') }
@@ -165,9 +167,17 @@ function Show-Verificacao([string]$Raiz) {
         default               { Write-Host ' RESULTADO: SEM ASSINATURA OFICIAL - NAO INSTALE' -ForegroundColor Red }
     }
     foreach ($p in $v.problemas) { Write-Host "   - $p" -ForegroundColor Red }
+    # O Vigia faz parte da versão oficial (manifesto à parte, mesma chave)
+    if (Test-Path -LiteralPath (Join-Path $Raiz 'vigia\Vigia.ps1')) {
+        $mv = @{}; foreach ($n in @('vigia/Vigia.ps1', 'vigia/PAUSAR VIGIA.bat', 'vigia/LIMPAR BLOQUEIOS DO VIGIA.bat')) { $mv[$n] = Join-Path $Raiz ($n -replace '/', '\') }   # roda antes de $NucleoVigia existir
+        $vv = Test-Autenticidade (Join-Path $Raiz 'ASSINATURA') $Raiz $mv 'vigia'
+        if ($vv.estado -eq 'oficial' -and $vv.versao -eq $v.versao) { Write-Host " WebGuardian Vigia: VERSAO OFICIAL $($vv.versao) - $($vv.conferidos) arquivos conferidos" -ForegroundColor Green }
+        else { Write-Host " WebGuardian Vigia: NAO CONFERE ($($vv.estado) $($vv.versao)) - NAO INSTALE" -ForegroundColor Red; foreach ($p in $vv.problemas) { Write-Host "   - $p" -ForegroundColor Red } }
+    }
     # Programas a mais na pasta (o WebGuardian.exe é normal: é compilado neste PC na instalação)
     $listados = @('WebGuardian.exe')
     try { $listados += @((Get-Content -LiteralPath (Join-Path $Raiz 'ASSINATURA\manifesto.json') -Raw -Encoding UTF8 | ConvertFrom-Json).arquivos.PSObject.Properties | ForEach-Object Name) } catch { }
+    try { $listados += @((Get-Content -LiteralPath (Join-Path $Raiz 'ASSINATURA\vigia.json') -Raw -Encoding UTF8 | ConvertFrom-Json).arquivos.PSObject.Properties | ForEach-Object Name) } catch { }
     $extras = @(Get-ChildItem -LiteralPath $Raiz -Recurse -File -ErrorAction SilentlyContinue |
                 Where-Object { $_.Extension -match '^\.(ps1|psm1|bat|cmd|exe|dll|vbs|js|lnk|scr)$' -and $_.FullName -notmatch '\\\.git\\' } |
                 ForEach-Object { $_.FullName.Substring($Raiz.TrimEnd('\').Length + 1) -replace '\\', '/' } |
@@ -396,8 +406,10 @@ function Start-ScanDefender([string]$Caminho) {
             return
         }
         if ($Caminho -and (Test-Path -LiteralPath $Caminho)) {
+            # Pelo MpCmdRun (o processo fica aberto até o fim): se achar ameaça, o PRÓPRIO Defender cuida do arquivo.
+            # Antes era Start-MpScan num Start-Job, que podia terminar no meio (o mesmo problema do B4).
             Write-Log 'INFO' "Defender: verificando $Caminho"
-            Start-Job -ScriptBlock { param($c) Start-MpScan -ScanType CustomScan -ScanPath $c } -ArgumentList $Caminho | Out-Null
+            Start-Process -FilePath $MpCmdRun -ArgumentList @('-Scan', '-ScanType', '3', '-File', "`"$Caminho`"") -WindowStyle Hidden -ErrorAction Stop | Out-Null
         }
     } catch { Write-Log 'INFO' "Falha ao chamar Defender: $_" }
 }
@@ -1275,7 +1287,9 @@ function Start-VarreduraAntivirus([string]$Tipo, [string]$Motor, [switch]$Auto) 
     New-Item -ItemType Directory -Force -Path $PastaExtracao | Out-Null
     [Guardiao.VarreduraAv]::WinRar = "$(Get-WinRarConfiavel)"; [Guardiao.VarreduraAv]::PastaTemp = $PastaExtracao
     [Guardiao.VarreduraAv]::Iniciar([string[]]$alvos.pastas, [string[]]$alvos.arquivos, [string[]]$ExtVarredura, [string[]]$ignorar, 64)
-    $script:Varredura = @{ Tipo = $Tipo; Inicio = Get-Date; Motor = $Motor; Fim = $null; Resultado = ''; Base = 'arquivos conferidos'; Previsto = 0; Auto = [bool]$Auto; Confirmada = $false }
+    # Versão da base usada (a mesma que o Vigia usa na conferência à parte dele)
+    $baseVer = ''; if ($Motor -eq $MotorDefender) { try { $baseVer = "$((Get-MpComputerStatus -ErrorAction Stop).AntivirusSignatureVersion)" } catch { } }
+    $script:Varredura = @{ Tipo = $Tipo; Inicio = Get-Date; Motor = $Motor; Fim = $null; Resultado = ''; Base = 'arquivos conferidos'; Previsto = 0; Auto = [bool]$Auto; Confirmada = $false; BaseVersao = $baseVer }
     $comoTxt = 'pedida no painel'; if ($Auto) { $comoTxt = 'automatica diaria' }
     Write-Log 'INFO' "Verificacao propria $Tipo iniciada ($comoTxt): o WebGuardian abre cada arquivo e confere com a base do $Motor"
     $tipoTxt = 'rápida'; if ($Tipo -eq 'completa') { $tipoTxt = 'completa' }
@@ -1356,7 +1370,7 @@ function Complete-VarreduraAntivirus($v) {
         $porque = "a base do $($v.Motor) deixou de responder em $($c.semMotor) arquivo(s)"; if ($total -eq 0) { $porque = 'nenhum arquivo foi encontrado para conferir' } elseif ($c.feitos -lt $total) { $porque = "so $($c.feitos) de $total arquivos foram conferidos" }
         $v.Resultado = "A verificacao $($v.Tipo) NAO terminou direito: $porque. Rode de novo.$extra"
         Write-Log 'ALERTA' "Verificacao propria $($v.Tipo) NAO confiavel: $porque"
-    } else { $v.Resultado = "Concluida em $dur min: nenhuma ameaca encontrada ($conferidos de $total arquivos conferidos com a base do $($v.Motor)).$extra" }
+    } else { $v.Resultado = "Concluida em $dur min: nenhuma ameaca encontrada ($conferidos de $total arquivos conferidos com a base do $($v.Motor)$(if ($v.BaseVersao) { " $($v.BaseVersao)" })).$extra" }
     if ($prot.Count -and -not $v.Auto) { foreach ($p in $prot) { [void]$script:FilaSenha.Add($p.id) } }
     elseif ($prot.Count) { Show-Alerta 'WebGuardian: compactados com senha' "A verificacao automatica achou $($prot.Count) compactado(s) com senha. Abra o WebGuardian (aba Defender) para digitar a senha e conferir." }
 }
@@ -1500,7 +1514,18 @@ function Block-Ip([string]$Ip, [string]$Motivo) {
     Add-Quarentena 'IP' $Ip $Motivo @{ Regra = $nome }
 }
 
+function Test-ProcessoProtegido([int]$ProcId) {
+    # Nunca congelar o antivírus nem o Vigia: os três trabalham juntos (Defender, WebGuardian e Vigia)
+    if ($ProcId -le 4 -or $ProcId -eq $PID) { return $true }
+    foreach ($s in 'WinDefend', 'WdNisSvc', 'MDCoreSvc', 'Sense', 'SecurityHealthService', 'wscsvc') {
+        try { $sv = Get-CimInstance Win32_Service -Filter "Name='$s'" -ErrorAction Stop; if ($sv -and [int]$sv.ProcessId -eq $ProcId) { return $true } } catch { }
+    }
+    try { $pr = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcId" -ErrorAction Stop; if ("$($pr.CommandLine)" -like '*\GuardiaoVigia\Vigia.ps1*') { return $true } } catch { }
+    return $false
+}
+
 function Lock-Processo([int]$ProcId, [string]$Caminho, [string]$Motivo) {
+    if (Test-ProcessoProtegido $ProcId) { Write-Log 'ALERTA' "Processo $ProcId ($Caminho) NAO foi congelado: e do antivirus ou do Vigia. Motivo apontado: $Motivo"; return }
     if ($SomenteAlertar) { Test-Alerta 'Processo' "$Caminho (PID $ProcId)" $Motivo; return }
     $ok = [Guardiao.Proc]::Suspend($ProcId)
     $regra = "Guardiao - Programa $([IO.Path]::GetFileName($Caminho)) $ProcId"
@@ -2428,7 +2453,8 @@ function Export-Relatorio([string]$Destino = '') {
 $ArqPedidoAtualizar = Join-Path (Join-Path $env:LOCALAPPDATA 'Guardiao') 'atualizar-pedido'
 $NucleoOficial = @('WebGuardian.ps1', 'painel.html', 'INSTALAR WEBGUARDIAN.bat', 'ATUALIZAR WEBGUARDIAN.bat', 'DESINSTALAR WEBGUARDIAN.bat',
                    'VERIFICAR AUTENTICIDADE.bat', 'app\WebGuardianApp.cs', 'app\compilar.ps1', 'app\app.manifest', 'app\webguardian.ico',
-                   'ferramentas\assinar-versao.ps1', 'ASSINATURA\manifesto.json', 'ASSINATURA\manifesto.sig')
+                   'ferramentas\assinar-versao.ps1', 'vigia\Vigia.ps1', 'vigia\PAUSAR VIGIA.bat', 'vigia\LIMPAR BLOQUEIOS DO VIGIA.bat',
+                   'ASSINATURA\manifesto.json', 'ASSINATURA\manifesto.sig', 'ASSINATURA\vigia.json', 'ASSINATURA\vigia.sig')
 function Step-PedidoAtualizacao {
     if (-not (Test-Path $ArqPedidoAtualizar)) { return }
     $origem = ''; try { $origem = ([IO.File]::ReadAllText($ArqPedidoAtualizar, [Text.Encoding]::UTF8)).Trim().Trim('"').TrimEnd('\') } catch { }
@@ -2695,6 +2721,7 @@ function Test-ConexoesAgente {
         $cand = Get-CandidatoCongelar $p $cx
         $script:ConexoesVistasAgente[$chave] = $true
         if (-not $cand) { continue }
+        if (Test-ProcessoProtegido $procId) { continue }   # nunca congela o antivírus nem o Vigia
         if ((Test-AgenteAge) -and $a.regras.congelar -and $cand.confianca -ge $limite) {
             $ok = [Guardiao.Proc]::Suspend($procId)
             $regra = "Guardiao - Programa $([IO.Path]::GetFileName($cand.caminho)) $procId"
@@ -3947,6 +3974,117 @@ function Copy-AssinaturaInstalada([string]$Origem) {
     if (Test-Path -LiteralPath (Join-Path $orig 'manifesto.json')) {
         New-Item -ItemType Directory -Force -Path $dest | Out-Null
         Copy-Item -LiteralPath (Join-Path $orig 'manifesto.json'), (Join-Path $orig 'manifesto.sig') -Destination $dest -Force -ErrorAction SilentlyContinue
+        # Vigia (2.2.0): o manifesto dele vai junto, para o monitor conferir o Vigia instalado
+        if (Test-Path -LiteralPath (Join-Path $orig 'vigia.json')) { Copy-Item -LiteralPath (Join-Path $orig 'vigia.json'), (Join-Path $orig 'vigia.sig') -Destination $dest -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+# ===================== O VIGIA FAZ PARTE DO WEBGUARDIAN (2.2.0) =====================
+# O Vigia vem no mesmo pacote, assinado com a mesma chave num manifesto à parte (ASSINATURA\vigia.json).
+# Instalar, atualizar e desinstalar o WebGuardian faz o mesmo com o Vigia. O monitor também vigia o Vigia:
+# se ele sumir, parar ou for alterado, reinstala a cópia assinada guardada em C:\ProgramData\Guardiao\vigia.
+$NucleoVigia   = @('vigia/Vigia.ps1', 'vigia/PAUSAR VIGIA.bat', 'vigia/LIMPAR BLOQUEIOS DO VIGIA.bat')
+$PastaVigiaIns = Join-Path $env:ProgramData 'GuardiaoVigia'
+$NomeTarefaVigia = 'WebGuardian Vigia'
+$ArqPedidoVigia = Join-Path (Join-Path $env:LOCALAPPDATA 'Guardiao') 'vigia-pedido'
+$script:VigiaReinstalacoes = New-Object System.Collections.ArrayList
+$script:VigiaParadoVezes = 0
+$script:ProxTesteVigia = (Get-Date).AddMinutes(3)
+$script:AvisouVigiaPacote = $false
+$script:ProxPedidoVigia = [datetime]::MinValue
+
+function Test-VigiaInstalado {
+    # O Vigia instalado é a cópia oficial desta versão? @{ estado = 'ok'|'sumiu'|'alterado'|'sem-pacote'|'pacote-alterado'; detalhe }
+    $pac = Join-Path $Pasta 'vigia\Vigia.ps1'
+    if (-not (Test-Path -LiteralPath $pac) -or -not (Test-Path -LiteralPath (Join-Path $Pasta 'assinatura\vigia.json'))) { return @{ estado = 'sem-pacote'; detalhe = 'este WebGuardian nao tem o Vigia no pacote' } }
+    $m = @{}; foreach ($n in $NucleoVigia) { $m[$n] = Join-Path $Pasta ($n -replace '/', '\') }
+    $vp = Test-Autenticidade (Join-Path $Pasta 'assinatura') $Pasta $m 'vigia'
+    if ($vp.estado -ne 'oficial') { return @{ estado = 'pacote-alterado'; detalhe = "a copia do Vigia guardada pelo WebGuardian nao confere com a assinatura ($(@($vp.problemas) -join '; '))" } }
+    $ins = Join-Path $PastaVigiaIns 'Vigia.ps1'
+    if (-not (Test-Path -LiteralPath $ins) -or -not (Get-ScheduledTask -TaskName $NomeTarefaVigia -ErrorAction SilentlyContinue)) { return @{ estado = 'sumiu'; detalhe = 'o Vigia nao esta instalado (pasta ou tarefa faltando)' } }
+    $vi = Test-Autenticidade (Join-Path $Pasta 'assinatura') '' @{ 'vigia/Vigia.ps1' = $ins } 'vigia'
+    if ($vi.estado -ne 'oficial') { return @{ estado = 'alterado'; detalhe = "o Vigia instalado NAO e a copia oficial desta versao ($(@($vi.problemas) -join '; '))" } }
+    return @{ estado = 'ok'; detalhe = "Vigia oficial $($vi.versao)" }
+}
+
+function Install-VigiaJunto([string]$Origem, [string]$Motivo) {
+    # Instala/atualiza o Vigia a partir de um pacote OFICIAL da MESMA versão do WebGuardian. Devolve uma mensagem.
+    if ($Origem -and $Origem -ne $Pasta) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Origem 'vigia\Vigia.ps1'))) { return 'sem Vigia no pacote' }
+        $m = @{}; foreach ($n in $NucleoVigia) { $m[$n] = Join-Path $Origem ($n -replace '/', '\') }
+        $v = Test-Autenticidade (Join-Path $Origem 'ASSINATURA') $Origem $m 'vigia'
+        if ($v.estado -ne 'oficial') { Write-Log 'ALERTA' "Vigia NAO instalado ($Motivo): o pacote em $Origem nao e o oficial ($($v.estado): $(@($v.problemas) -join '; '))"; return 'pacote do Vigia nao oficial' }
+        if ($v.versao -ne $VersaoGuardiao) { Write-Log 'ALERTA' "Vigia NAO instalado ($Motivo): o pacote e da versao $($v.versao) e o WebGuardian e $VersaoGuardiao (eles andam juntos)"; return 'versao diferente' }
+        New-Item -ItemType Directory -Force -Path (Join-Path $Pasta 'vigia'), (Join-Path $Pasta 'assinatura') | Out-Null
+        foreach ($n in $NucleoVigia) { Copy-Item -LiteralPath $m[$n] -Destination (Join-Path $Pasta ($n -replace '/', '\')) -Force }
+        Copy-Item -LiteralPath (Join-Path $Origem 'ASSINATURA\vigia.json'), (Join-Path $Origem 'ASSINATURA\vigia.sig') -Destination (Join-Path $Pasta 'assinatura') -Force
+    }
+    $t = Test-VigiaInstalado
+    if ($t.estado -in 'sem-pacote', 'pacote-alterado') { Write-Log 'ALERTA' "Vigia NAO instalado ($Motivo): $($t.detalhe)"; return $t.detalhe }
+    $exe = Join-Path $Pasta 'vigia\Vigia.ps1'
+    try {
+        $p = Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$exe`"", '-Instalar', '-Silencioso') -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
+    } catch { Write-Log 'ALERTA' "Vigia NAO instalado ($Motivo): $_"; return "erro: $_" }
+    $t = Test-VigiaInstalado
+    if ($t.estado -eq 'ok') { Write-Log 'INFO' "Vigia $VersaoGuardiao instalado junto com o WebGuardian ($Motivo)"; return 'ok' }
+    Write-Log 'ALERTA' "Vigia: a instalacao ($Motivo) terminou, mas $($t.detalhe)"
+    return $t.detalhe
+}
+
+function Step-PedidoVigia {
+    # O ATUALIZAR WEBGUARDIAN.bat deixa também este pedido: vindo de uma versão antiga, a cópia da atualização
+    # não trazia o Vigia. O monitor NOVO confere a assinatura e a versão do pacote e instala o Vigia junto.
+    if (-not (Test-Path $ArqPedidoVigia)) { return }
+    if ((Get-Date) -lt $script:ProxPedidoVigia) { return }
+    $script:ProxPedidoVigia = (Get-Date).AddSeconds(30)
+    $idade = ((Get-Date) - (Get-Item $ArqPedidoVigia).LastWriteTime).TotalMinutes
+    $origem = ''; try { $origem = ([IO.File]::ReadAllText($ArqPedidoVigia, [Text.Encoding]::UTF8)).Trim().Trim('"').TrimEnd('\') } catch { }
+    if (-not $origem -or -not (Test-Path -LiteralPath (Join-Path $origem 'vigia\Vigia.ps1'))) { Remove-Item $ArqPedidoVigia -Force -ErrorAction SilentlyContinue; return }
+    $m = @{}; foreach ($n in $NucleoVigia) { $m[$n] = Join-Path $origem ($n -replace '/', '\') }
+    $v = Test-Autenticidade (Join-Path $origem 'ASSINATURA') $origem $m 'vigia'
+    if ($v.estado -eq 'oficial' -and $v.versao -ne $VersaoGuardiao) {
+        # O pedido chega antes de o WebGuardian novo subir: espera o monitor da MESMA versão (até 30 min)
+        if ($idade -gt 30) { Remove-Item $ArqPedidoVigia -Force -ErrorAction SilentlyContinue }
+        return
+    }
+    Remove-Item $ArqPedidoVigia -Force -ErrorAction SilentlyContinue
+    if ($v.estado -ne 'oficial') { Write-Log 'ALERTA' "Pedido de atualizacao do Vigia recusado: o pacote em $origem nao e o oficial ($($v.estado))"; return }
+    # Já está a cópia oficial desta versão: nada a fazer (o pedido vem a cada Atualizar)
+    if ((Test-VigiaInstalado).estado -eq 'ok' -and ((Get-HashWG (Join-Path $origem 'vigia\Vigia.ps1')) -eq (Get-HashWG (Join-Path $Pasta 'vigia\Vigia.ps1')))) { return }
+    [void](Install-VigiaJunto $origem 'pedido do Atualizar')
+}
+
+function Test-VigiaJunto {
+    # A cada 10 min: o Vigia oficial está instalado e rodando? Se sumiu ou foi alterado, reinstala a cópia assinada.
+    if ((Get-Date) -lt $script:ProxTesteVigia) { return }
+    $script:ProxTesteVigia = (Get-Date).AddMinutes(10)
+    $t = Test-VigiaInstalado
+    if ($t.estado -eq 'sem-pacote') { return }
+    if ($t.estado -eq 'pacote-alterado') {
+        if (-not $script:AvisouVigiaPacote) { $script:AvisouVigiaPacote = $true; Write-Log 'CRITICO' "Vigia: $($t.detalhe). Reinstale o WebGuardian (versao oficial)."; Show-Alerta 'WebGuardian: CRITICO' 'A copia do Vigia guardada pelo WebGuardian foi alterada. Reinstale a versao oficial.' }
+        return
+    }
+    $script:AvisouVigiaPacote = $false
+    if ($t.estado -in 'sumiu', 'alterado') {
+        # Não atrapalha uma instalação em andamento; no máximo 3 reinstalações por hora
+        if (@(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { "$($_.CommandLine)" -match '(?i)Vigia\.ps1.*-(Instalar|Desinstalar)' }).Count) { return }
+        $hora = (Get-Date).AddHours(-1); foreach ($x in @($script:VigiaReinstalacoes)) { if ($x -lt $hora) { $script:VigiaReinstalacoes.Remove($x) } }
+        if ($script:VigiaReinstalacoes.Count -ge 3) { return }
+        [void]$script:VigiaReinstalacoes.Add((Get-Date))
+        $nivel = 'ALERTA'; if ($t.estado -eq 'alterado') { $nivel = 'CRITICO' }
+        Write-Log $nivel "Vigia: $($t.detalhe). O WebGuardian vai reinstalar a copia oficial."
+        if ($t.estado -eq 'alterado') { Show-Alerta 'WebGuardian: Vigia alterado' 'O Vigia instalado nao era a copia oficial. O WebGuardian reinstalou a versao assinada.' }
+        [void](Install-VigiaJunto $Pasta "reinstalacao: $($t.estado)")
+        return
+    }
+    # Instalado e oficial: está rodando? (a tarefa dele também religa a cada 5 min)
+    $rodando = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { "$($_.CommandLine)" -like '*GuardiaoVigia\Vigia.ps1*-Rodar*' }).Count
+    if ($rodando) { $script:VigiaParadoVezes = 0; return }
+    $script:VigiaParadoVezes++
+    if ($script:VigiaParadoVezes -ge 2) {
+        Write-Log 'ALERTA' 'Vigia parado ha mais de 10 min: o WebGuardian religou a tarefa dele.'
+        Start-ScheduledTask -TaskName $NomeTarefaVigia -ErrorAction SilentlyContinue
+        $script:VigiaParadoVezes = 0
     }
 }
 
@@ -4144,6 +4282,8 @@ switch ($PSCmdlet.ParameterSetName) {
         Stop-ScheduledTask -TaskName $NomeTarefa -ErrorAction SilentlyContinue
         Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*Guardiao.ps1*-Monitorar*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         Start-ScheduledTask -TaskName $NomeTarefa
+        # O Vigia faz parte do WebGuardian: instala junto (pacote oficial da mesma versão)
+        if ($PSScriptRoot -ne $Pasta) { $rv = Install-VigiaJunto $PSScriptRoot 'instalacao'; if ($rv -eq 'ok') { Write-Host 'WebGuardian Vigia instalado junto (escudo perto do relogio).' -ForegroundColor Green } elseif ($rv -ne 'sem Vigia no pacote') { Write-Host "Aviso: o Vigia nao foi instalado ($rv)." -ForegroundColor Yellow } }
 
         # App WebGuardian.exe (atalhos "WebGuardian" no Menu Iniciar e na Área de Trabalho).
         # Sem o .exe na pasta, cai no atalho antigo, que abre o painel no navegador.
@@ -4236,6 +4376,7 @@ switch ($PSCmdlet.ParameterSetName) {
         Write-Host ("Programa: {0}   Painel: {1}   App: {2}" -f $(if ($mudouScript) { 'muda' } else { 'igual' }), $(if ($mudouPainel) { 'muda' } else { 'igual' }), $(if ($mudouApp) { 'muda' } elseif (Test-Path $novoExe) { 'igual' } else { 'nao incluido' }))
         if (-not $mudouScript -and -not $mudouPainel) {
             Copy-AssinaturaInstalada $DirScript   # o monitor reconfere em até 10 min
+            $rv = Install-VigiaJunto $DirScript 'atualizacao'; if ($rv -eq 'ok') { Write-Host 'WebGuardian Vigia conferido e atualizado junto.' -ForegroundColor Green }
             Write-Host 'Ja esta tudo atualizado. Nada a fazer.' -ForegroundColor Green
             Read-Host 'Pressione Enter para fechar' | Out-Null; break
         }
@@ -4272,8 +4413,12 @@ switch ($PSCmdlet.ParameterSetName) {
 
         if ($url) {
             Write-Log 'INFO' "WebGuardian atualizado de $vAtual para $VersaoGuardiao (backup em $bk)"
+            # O Vigia atualiza junto, só depois de a versão nova do WebGuardian subir (sempre na mesma versão)
+            $rv = Install-VigiaJunto $DirScript 'atualizacao'
             Write-Host ''
             Write-Host "WEBGUARDIAN ATUALIZADO PARA A VERSAO $VersaoGuardiao" -ForegroundColor Green
+            if ($rv -eq 'ok') { Write-Host "WebGuardian Vigia atualizado junto para a $VersaoGuardiao" -ForegroundColor Green }
+            elseif ($rv -ne 'sem Vigia no pacote') { Write-Host "Aviso: o Vigia nao foi atualizado agora ($rv). O monitor tenta de novo sozinho." -ForegroundColor Yellow }
             if ($temApp) { Open-Painel } else { Start-Process $url }
         } else {
             # 4) a versão nova não subiu: volta a anterior automaticamente
@@ -4307,6 +4452,12 @@ switch ($PSCmdlet.ParameterSetName) {
             Read-Host 'Pressione Enter para fechar' | Out-Null
             break
         }
+        # O Vigia sai junto (antes do monitor, para ele não entrar em "cobertura" achando que o WebGuardian caiu)
+        $vigiaIns = Join-Path $PastaVigiaIns 'Vigia.ps1'
+        if (Test-Path -LiteralPath $vigiaIns) {
+            try { Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$vigiaIns`"", '-Desinstalar', '-Silencioso') -WindowStyle Hidden -Wait -ErrorAction Stop; Write-Host 'WebGuardian Vigia desinstalado junto.' } catch { Write-Host "Aviso: nao consegui desinstalar o Vigia ($_)." -ForegroundColor Yellow }
+        }
+        Remove-Item (Join-Path $Pasta 'vigia') -Recurse -Force -ErrorAction SilentlyContinue
         Unregister-ScheduledTask -TaskName $NomeTarefa -Confirm:$false -ErrorAction SilentlyContinue
         Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*Guardiao.ps1*-Monitorar*' -or $_.CommandLine -like '*Guardiao.ps1*-Painel*' } |
             ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -4316,6 +4467,7 @@ switch ($PSCmdlet.ParameterSetName) {
         Remove-Item (Join-Path $Pasta 'app') -Recurse -Force -ErrorAction SilentlyContinue
         if ((Read-Host 'Remover tambem os BLOQUEIOS de firewall que o WebGuardian criou? (s/n)') -eq 's') {
             Get-NetFirewallRule -Group $GrupoFirewall -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+            Get-NetFirewallRule -Group 'WebGuardian Vigia' -ErrorAction SilentlyContinue | Remove-NetFirewallRule   # os do Vigia também
             Write-Host 'Bloqueios de firewall removidos.'
         } else { Write-Host 'Bloqueios de firewall mantidos (IPs e programas continuam bloqueados).' }
         foreach ($arq in 'Guardiao.ps1', 'painel.html', 'painel_ativo.json', 'config.json') {
@@ -4370,6 +4522,8 @@ switch ($PSCmdlet.ParameterSetName) {
                 try { Step-SenhaCompactados } catch { }            # compactados com senha: por último, pede a senha
                 try { Step-AtualizacaoDefender } catch { Write-Log 'INFO' "Erro na atualizacao do Defender: $_" }   # base sempre em dia
                 if ((Get-Date) -ge $script:ProxAutenticidade) { try { Update-Autenticidade } catch { } }   # arquivos instalados intactos?
+                try { Step-PedidoVigia } catch { Write-Log 'INFO' "Erro no pedido do Vigia: $_" }    # Atualizar vindo de versão antiga: instala o Vigia junto
+                try { Test-VigiaJunto } catch { Write-Log 'INFO' "Erro ao conferir o Vigia: $_" }    # a cada 10 min: o Vigia oficial está instalado e rodando?
                 try { Step-VarreduraAutomatica } catch { Write-Log 'INFO' "Erro na verificacao automatica: $_" }   # 1x por dia, sem abrir nada
                 try { Step-Agente } catch { Write-Log 'INFO' "Erro no agente do painel: $_" }   # análises, regras de emergência e relatório do dia
                 $desde = $agora.AddSeconds(-10)   # sobreposicao; duplicados sao ignorados pelo RecordId

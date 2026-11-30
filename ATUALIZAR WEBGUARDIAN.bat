@@ -20,6 +20,8 @@ echo Usando o atualizador desta pasta... aceite o aviso de Administrador.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0WebGuardian.ps1" -Atualizar
 goto :eof
 :aceito
+REM O Vigia faz parte do WebGuardian: o monitor novo confere a assinatura dele e atualiza junto
+if exist "%~dp0vigia\Vigia.ps1" > "%LOCALAPPDATA%\Guardiao\vigia-pedido" echo %~dp0
 echo Pedido recebido. Confirme na janela "WebGuardian - confirme" que vai aparecer.
 echo Depois, a atualizacao segue sozinha numa janela propria.
 timeout /t 10 >nul

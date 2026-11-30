@@ -215,7 +215,7 @@ painel; o histórico oficial continua em *Segurança do Windows › Histórico d
 | Tecla | Ação |
 |---|---|
 | `Ctrl` + `Shift` + `D` | **Desconectar da internet** (ou reconectar) |
-| `Ctrl` + `Shift` + `V` | Verificação rápida do Defender |
+| `Ctrl` + `Shift` + `V` | Verificação rápida do WebGuardian (base do Defender) |
 | `Ctrl` + `Shift` + `O` | Verificação offline (reinicia o PC) |
 | `Ctrl` + `Shift` + `R` | Ir para as decisões pendentes |
 | `1` a `7` | Trocar de aba (`7` é o Agente IA) |
@@ -224,12 +224,33 @@ painel; o histórico oficial continua em *Segurança do Windows › Histórico d
 Desconectar e verificação offline pedem confirmação: o foco já fica no botão de confirmar,
 então **atalho + Enter** resolve numa emergência; **Esc** cancela.
 
-### Porcentagem das verificações
-Durante uma verificação rápida ou completa aparece uma barra com a porcentagem e o tempo
-restante; ao terminar, a barra fecha e um aviso mostra o resultado. O Windows Defender **não
-informa o progresso real** a outros programas, então o valor é **estimado** pela duração da
-última verificação do mesmo tipo neste PC (sem histórico: tempo típico para a rápida e
-tamanho do disco para a completa).
+### Verificação rápida e completa (própria do WebGuardian)
+A partir da 2.2, a verificação é **do próprio WebGuardian**. Ele abre cada arquivo e confere o
+conteúdo com a **base de vírus do Microsoft Defender** (ou do antivírus que estiver no lugar dele),
+pela interface do Windows feita para isso (AMSI). A porcentagem é **real**: são os arquivos
+conferidos.
+- Além da extensão, olha o **conteúdo** de cada arquivo, para pegar vírus renomeado.
+- Arquivos acima de 64 MB são conferidos no **começo e no fim**.
+- Abre `.zip` e, com o **WinRAR** instalado, `.rar`, `.7z` e `.cab`. Compactados **com senha**
+  ficam por último: o WebGuardian pede a senha numa janela do Windows e não guarda a senha.
+- Só aparece como concluída quando a base respondeu em todos os arquivos.
+- O resultado mostra o tempo e a versão da base usada.
+
+### WebGuardian Vigia (vem junto)
+O **Vigia** é um companheiro que faz parte do WebGuardian. Ele é instalado, atualizado e
+desinstalado junto, sempre na mesma versão, e funciona **100% local, sem rede nenhuma**.
+- Tem um ícone e uma janela próprios. Explica cada alerta do WebGuardian, pergunta "foi você?" e
+  responde perguntas.
+- **Se o WebGuardian falhar**, o Vigia religa o monitor; se ele não voltar ou for alterado, cobre
+  com uma vigilância básica.
+- **Confere à parte:** depois de cada verificação do WebGuardian, e uma vez por dia, confere
+  sozinho os lugares de risco com a mesma base do Defender. Avisa se achar algo que o WebGuardian
+  não apontou.
+- **O WebGuardian vigia o Vigia de volta:** se ele sumir, parar ou for alterado, reinstala a cópia
+  assinada.
+- O Defender continua fazendo o trabalho dele por baixo. Nenhum dos dois desliga, restringe ou
+  congela o Defender; o WebGuardian só ajuda (atualiza a base, pede verificações e registra o que
+  ele encontra).
 
 ---
 
@@ -243,7 +264,8 @@ a versão e a assinatura conferida e só atualiza se você clicar em **Confirmar
 adulterada é recusada sem nem perguntar. A atualização mostra a versão instalada e a nova, guarda um backup em
 `C:\ProgramData\Guardiao\backup\` e, se a versão nova não iniciar, **volta sozinho para a
 anterior**. Quem tinha o "Guardião" (até 1.6.1) é atualizado normalmente: os atalhos antigos
-viram **WebGuardian** e histórico, quarentena e bloqueios são mantidos.
+viram **WebGuardian** e histórico, quarentena e bloqueios são mantidos. O **Vigia** é atualizado
+junto, depois que a versão nova do WebGuardian sobe, e só se a assinatura dele conferir.
 
 ## Desinstalar
 
@@ -251,6 +273,7 @@ Dê dois cliques em **`DESINSTALAR WEBGUARDIAN.bat`**. É pedida a **senha do Wi
 dona** (não serve o PIN; em conta Microsoft é a senha da conta Microsoft). Depois de 3
 senhas erradas a desinstalação é bloqueada e um alerta é registrado. Você escolhe se mantém
 ou remove os bloqueios de firewall criados. O histórico fica em `C:\ProgramData\Guardiao`.
+O **Vigia** é desinstalado junto, antes do monitor, para não achar que o WebGuardian caiu.
 
 ---
 
@@ -355,6 +378,10 @@ DESINSTALAR WEBGUARDIAN.bat  remove (pede a senha do dono)
 VERIFICAR AUTENTICIDADE.bat  confere se a cópia é a versão oficial (sem Administrador)
 CHANGELOG.md                 notas de atualização de cada versão (as mesmas das Releases)
 ASSINATURA/                  manifesto com o SHA-256 de cada arquivo + assinatura digital oficial
+                             (vigia.json/.sig: o Vigia, num manifesto à parte com a mesma chave)
+vigia/Vigia.ps1              WebGuardian Vigia (instalado junto; 100% local, sem rede)
+vigia/PAUSAR VIGIA.bat       pausa o Vigia por 2 horas
+vigia/LIMPAR BLOQUEIOS DO VIGIA.bat  remove os bloqueios de IP feitos pelo Vigia
 ferramentas/assinar-versao.ps1  usado só pelo mantenedor para assinar versões (a chave privada não está aqui)
 app/WebGuardianApp.cs        código do app WebGuardian.exe (C#, .NET Framework 4.8)
 app/compilar.ps1             compila o app (o instalador chama sozinho)

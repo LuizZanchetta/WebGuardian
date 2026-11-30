@@ -4,7 +4,18 @@ Cada versão é publicada em [Releases](https://github.com/LuizZanchetta/WebGuar
 
 ## 2.2.0 — 2026-11-30
 
-**Verificação própria do WebGuardian, que abre compactados, e o agente conferindo junto**
+**Verificação própria do WebGuardian, que abre compactados, o Vigia vindo junto e o agente conferindo**
+
+### WebGuardian Vigia agora faz parte do WebGuardian
+- O **Vigia** vem no mesmo pacote, assinado com a mesma chave oficial num manifesto à parte, e tem sempre a **mesma versão** do WebGuardian. Ele é **instalado, atualizado e desinstalado junto**. O `VERIFICAR AUTENTICIDADE.bat` confere os dois.
+- O Vigia funciona **100% local, sem rede**. Se o WebGuardian falhar, ele religa o monitor; se não voltar, cobre com uma vigilância básica.
+- **Conferência à parte:** depois de cada verificação do WebGuardian, e uma vez por dia, o Vigia confere sozinho os lugares de risco com um varredor próprio e a **mesma base do Defender**. Avisa se achar algo que o WebGuardian não apontou, se a verificação dele não terminou direito ou se o WebGuardian ficou 26 h sem verificar. Ele espera o WebGuardian terminar, para os dois não pesarem no PC ao mesmo tempo.
+- **O WebGuardian vigia o Vigia de volta:** a cada 10 min confere se ele está instalado, rodando e é a cópia oficial. Se ele sumiu ou foi alterado, reinstala a versão assinada.
+- O cofre do Obsidian é opcional: sem ele, o Vigia funciona igual.
+
+### Junto com o Defender
+- Nenhum dos dois desliga, restringe ou congela o Defender. O WebGuardian nunca congela os processos do antivírus nem o do Vigia, nem por engano.
+- A verificação extra de um programa isolado agora é feita pelo próprio Defender (MpCmdRun), que cuida do arquivo se achar ameaça.
 
 ### Verificação rápida e completa
 - **A verificação agora é do próprio WebGuardian.** Ele abre cada arquivo e confere o conteúdo com a base de vírus do Microsoft Defender (ou do antivírus que estiver no lugar dele), pela interface do Windows feita para isso (AMSI). Não pede mais a verificação do Defender e não aproveita uma que o Defender já fez.
