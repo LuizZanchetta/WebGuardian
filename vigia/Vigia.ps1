@@ -11,7 +11,9 @@
     - Lê o registro do WebGuardian enquanto ele escreve. Para cada alerta: explica em português simples,
       diz se é alarme falso conhecido, inofensivo, atenção ou grave, e recomenda o que fazer.
     - Quando só você sabe a resposta ("foi você que ligou esse pendrive?"), pergunta, com botões
-      Fui eu / Não fui eu / Não sei. A resposta muda a recomendação e fica guardada (ex.: o seu teclado).
+      Fui eu / Não fui eu / Não sei. A resposta muda a recomendação. "Fui eu" fica guardado por 30 dias
+      só quando o programa tem assinatura digital válida; sem ela, vale só para aquele aviso e o próximo
+      pede a sua avaliação de novo.
     - Responde perguntas na aba Conversa: "está tudo bem?", "quem entrou hoje?", "decisões pendentes",
       "o que é proxy?" e outras. É um assistente local, por regras; não é um modelo de IA na nuvem.
     - Confere o que o WebGuardian não confere hoje (tarefas escondidas com conhost --headless).
@@ -169,7 +171,9 @@ function Get-MemoriaVigia {
         $h.semeado = [bool]$m.semeado
         $h.vistos = ConvertTo-Hashtable $m.vistos
         $h.tarefas = ConvertTo-Hashtable $m.tarefas
-        foreach ($p in @($m.respostas.PSObject.Properties)) { if ($p) { $h.respostas[$p.Name] = $p.Value } }
+        # Só ficam os "Fui eu" ainda válidos: 30 dias e com selo (assinatura válida ou fonte confiável). Os de antes
+        # dessa regra (sem selo nem validade) e os vencidos saem, e o próximo aviso igual pede a sua avaliação de novo.
+        foreach ($p in @($m.respostas.PSObject.Properties)) { if ($p -and (Test-MemoriaValida $p.Value)) { $h.respostas[$p.Name] = $p.Value } }
     }
     return $h
 }
@@ -182,7 +186,12 @@ function Save-AlertasVigia {
 function Get-AlertasVigia {
     $script:Alertas = New-Object System.Collections.ArrayList
     $l = Read-Json (Get-ArqVigia 'alertas.json')
-    foreach ($a in @($l)) { if ($a) { [void]$script:Alertas.Add($a) } }
+    foreach ($a in @($l)) {
+        if (-not $a) { continue }
+        # Alertas guardados por versões anteriores: sem selo = o "Fui eu" vale só para aquele aviso
+        foreach ($c in 'selo', 'lembraAte') { if (-not $a.PSObject.Properties[$c]) { $a | Add-Member -NotePropertyName $c -NotePropertyValue '' } }
+        [void]$script:Alertas.Add($a)
+    }
     if ($script:Alertas.Count) { $script:ProxIdAlerta = ([int]($script:Alertas | Measure-Object id -Maximum).Maximum) + 1 }
     # Avisos que eu ainda não conhecia: confere de novo com os padrões desta versão (sem perguntar nada de novo)
     foreach ($a in @($script:Alertas | Where-Object { $_.codigo -eq '?' })) {
@@ -463,22 +472,52 @@ function Find-VistoAntes([string]$Classe, [string]$Nome, [datetime]$Quando) {
 }
 
 # ------------------------------ Memória das suas respostas ------------------------------
-function Find-Memoria([string]$Chave) { if (-not $Chave) { return $null }; return $script:Memoria.respostas[$Chave] }
-function Add-Memoria([string]$Chave, [string]$Resposta, [string]$Texto) {
-    if (-not $Chave) { return }
-    $script:Memoria.respostas[$Chave] = [pscustomobject]@{ resposta = $Resposta; quando = (Get-Date).ToString('yyyy-MM-dd HH:mm'); texto = (ConvertTo-TextoSeguro $Texto) }
+# Regra do Luiz (30/11/2026): cada "Fui eu" vale no máximo 30 dias, e só quando o aviso mostra assinatura digital
+# válida ou fonte conhecida e confiável (o "selo" da análise). Sem selo, a resposta vale só para aquele aviso:
+# na próxima análise eu pergunto de novo. O selo também precisa ser o mesmo (outra assinatura = outra avaliação).
+$DiasMemoria = 30
+function Test-MemoriaValida($M) {
+    if (-not $M -or "$($M.resposta)" -ne 'sim' -or -not "$($M.selo)" -or -not "$($M.ate)") { return $false }
+    try { return ([datetime]::ParseExact("$($M.ate)", 'yyyy-MM-dd HH:mm', $null) -gt (Get-Date)) } catch { return $false }
+}
+function Find-Memoria([string]$Chave, [string]$Selo) {
+    if (-not $Chave -or -not $Selo) { return $null }
+    $m = $script:Memoria.respostas[$Chave]
+    if (-not (Test-MemoriaValida $m)) { return $null }
+    if ("$($m.selo)" -ne (ConvertTo-TextoSeguro $Selo)) { return $null }
+    return $m
+}
+function Add-Memoria([string]$Chave, [string]$Resposta, [string]$Texto, [string]$Selo) {
+    # Devolve até quando a resposta vale, ou $null quando ela vale só para este aviso
+    if (-not $Chave -or -not $Selo -or $Resposta -ne 'sim') { return $null }
+    $ate = (Get-Date).AddDays($DiasMemoria)
+    $script:Memoria.respostas[$Chave] = [pscustomobject]@{ resposta = $Resposta; quando = (Get-Date).ToString('yyyy-MM-dd HH:mm'); ate = $ate.ToString('yyyy-MM-dd HH:mm')
+                                                           selo = (ConvertTo-TextoSeguro $Selo); texto = (ConvertTo-TextoSeguro $Texto) }
     Save-MemoriaVigia
+    return $ate
+}
+function ConvertTo-DataCurta([string]$Data) {
+    try { return [datetime]::ParseExact($Data, 'yyyy-MM-dd HH:mm', $null).ToString('dd/MM/yyyy') } catch { return $Data }
 }
 
 # ------------------------------ Análise de um alerta do WebGuardian ------------------------------
 function New-Analise {
     param([string]$Codigo = '', [string]$Titulo, [string]$Explicacao, [string]$Veredito = 'atencao', [string]$Recomendacao = '',
           [string]$Pergunta = '', [string]$Chave = '', [string]$SeSim = '', [string]$SeNao = '', [string]$VereditoNao = 'atencao',
-          [string[]]$AcoesNao = @(), [string[]]$Acoes = @(), [int]$ItemWG = 0)
+          [string[]]$AcoesNao = @(), [string[]]$Acoes = @(), [int]$ItemWG = 0, [string]$Selo = '')
+    # $Selo: por que dá para lembrar o "Fui eu" por 30 dias (ex.: 'assinado por Fulano'). Vazio = vale só para este aviso.
     $Explicacao = $Explicacao -replace '\.\.(\s|$)', '.$1'; $SeNao = $SeNao -replace '\.\.(\s|$)', '.$1'
     return [ordered]@{ codigo = $Codigo; titulo = $Titulo; explicacao = $Explicacao; veredito = $Veredito; recomendacao = $Recomendacao
                        pergunta = $Pergunta; chave = $Chave; seSim = $SeSim; seNao = $SeNao; vereditoNao = $VereditoNao
-                       acoesNao = @($AcoesNao); acoes = @($Acoes); itemWG = $ItemWG }
+                       acoesNao = @($AcoesNao); acoes = @($Acoes); itemWG = $ItemWG; selo = $Selo }
+}
+function Get-SeloMotivo([string]$Motivo) {
+    # O WebGuardian escreve no motivo quem assinou o programa ("programa assinado (assinado:Fulano) ..."). O Vigia não
+    # confere assinatura sozinho (isso pode consultar a internet), então só confia no que o WebGuardian já conferiu.
+    $m = [regex]::Match("$Motivo", '(?i)programa assinado \((microsoft|assinado:([^)]+))\)')
+    if (-not $m.Success) { return '' }
+    if ($m.Groups[2].Success -and $m.Groups[2].Value.Trim()) { return "assinado por $($m.Groups[2].Value.Trim())" }
+    return 'assinado pela Microsoft'
 }
 
 function Resolve-CaminhoServico([string]$ImagePath) {
@@ -560,8 +599,8 @@ function Get-AnaliseAlerta([string]$Nivel, [string]$Msg, [datetime]$Quando) {
         $tipo = $Matches[1]; $nome = $Matches[2]; $motivo = $Matches[3]
         $o = switch ($tipo) { 'Servico novo' { 'Um serviço (programa que roda escondido no Windows)' } 'Tarefa nova' { 'Uma tarefa agendada' } default { 'Um programa que abre sozinho com o Windows' } }
         return New-Analise -Titulo "$($tipo -replace 'Servico', 'Serviço' -replace 'Inicializacao', 'Inicialização'): $nome" -Veredito 'perguntar' -Chave "$($tipo.ToLower()):$nome" `
-            -Explicacao "$o foi criado: '$nome'. O WebGuardian desconfiou porque: $motivo." `
-            -Pergunta 'Você instalou ou atualizou algum programa agora?' -SeSim 'Então é provável que seja dele. Guardei a resposta para esse nome.' `
+            -Explicacao "$o foi criado: '$nome'. O WebGuardian desconfiou porque: $motivo." -Selo (Get-SeloMotivo $motivo) `
+            -Pergunta 'Você instalou ou atualizou algum programa agora?' -SeSim 'Então é provável que seja dele.' `
             -SeNao "Programas que se instalam sozinhos são um sinal ruim. $painel Se o item aparecer, clique Apagar ameaça; senão, rode uma verificação completa." -AcoesNao @('abrir-painel')
     }
     if ($Msg -match '^\[Extensao nova\] (.+) \(([^)]+)\) - ') {
@@ -724,14 +763,15 @@ function Add-AlertaWG([datetime]$Quando, [string]$Nivel, [string]$Msg, [switch]$
         id = $script:ProxIdAlerta; quando = $Quando.ToString('yyyy-MM-dd HH:mm:ss'); nivel = $Nivel; msg = $Msg
         codigo = $a.codigo; titulo = $a.titulo; explicacao = $a.explicacao; veredito = $a.veredito; recomendacao = $a.recomendacao
         pergunta = $a.pergunta; chave = $a.chave; seSim = $a.seSim; seNao = $a.seNao; vereditoNao = $a.vereditoNao
-        acoesNao = @($a.acoesNao); acoes = @($a.acoes); itemWG = $a.itemWG; resposta = ''; respostaTexto = ''
+        acoesNao = @($a.acoesNao); acoes = @($a.acoes); itemWG = $a.itemWG; selo = "$($a.selo)"; lembraAte = ''; resposta = ''; respostaTexto = ''
     }
     $script:ProxIdAlerta++
-    # Já respondido antes (mesmo pendrive, mesma extensão...): não pergunta de novo
-    $mem = Find-Memoria $al.chave
-    if ($al.pergunta -and $mem -and $mem.resposta -eq 'sim') {
-        $al.resposta = 'sim'; $al.veredito = 'inofensivo'
-        $al.respostaTexto = "Você já me disse em $($mem.quando) que foi você. $($al.seSim)"
+    # Já respondido "Fui eu" há menos de 30 dias, com a mesma assinatura válida ou fonte confiável: não pergunta de novo.
+    # Sem assinatura nem fonte confiável, cada análise pede a sua avaliação de novo.
+    $mem = Find-Memoria $al.chave $al.selo
+    if ($al.pergunta -and $mem) {
+        $al.resposta = 'sim'; $al.veredito = 'inofensivo'; $al.lembraAte = "$($mem.ate)"
+        $al.respostaTexto = "Você já me disse em $($mem.quando) que foi você ($($mem.selo); vale até $(ConvertTo-DataCurta $mem.ate)). $($al.seSim)"
     }
     if ($Historico -and $al.pergunta -and -not $al.resposta) { $al.resposta = 'historico' }   # alertas antigos: sem pergunta
     [void]$script:Alertas.Add($al)
@@ -787,7 +827,14 @@ function Set-RespostaAlerta([int]$Id, [string]$Resposta) {
     switch ($Resposta) {
         'sim' {
             $al.resposta = 'sim'; $al.veredito = 'inofensivo'; $al.respostaTexto = $al.seSim
-            Add-Memoria $al.chave 'sim' $al.titulo
+            $ate = Add-Memoria $al.chave 'sim' $al.titulo "$($al.selo)"
+            if ($ate) {
+                $al.lembraAte = $ate.ToString('yyyy-MM-dd HH:mm')
+                $al.respostaTexto = "$($al.respostaTexto) Guardei a resposta por $DiasMemoria dias (até $($ate.ToString('dd/MM/yyyy'))), porque o programa está $($al.selo)." -replace '\.\. ', '. '
+            } elseif ($al.chave) {
+                # Pode se repetir (mesmo nome, mesmo dispositivo...), mas sem assinatura válida nem fonte confiável
+                $al.respostaTexto = "$($al.respostaTexto) Vale só para este aviso: sem assinatura digital válida nem fonte confiável, se acontecer de novo eu peço a sua avaliação outra vez." -replace '\.\. ', '. '
+            }
         }
         'nao' {
             $al.resposta = 'nao'; $al.veredito = $al.vereditoNao; $al.respostaTexto = $al.seNao
@@ -948,7 +995,7 @@ function Get-TextoUltimosAlertas([int]$Quantos = 6, [string]$Filtro = '') {
 
 $Glossario = [ordered]@{
     'isolad|quarentena' = 'Isolar é prender sem apagar: o WebGuardian congela o programa, desativa a tarefa ou guarda o arquivo num lugar seguro até você decidir. Nada some.'
-    'liberar'           = 'Liberar (no WebGuardian) desfaz o isolamento: você está dizendo "era seguro". O programa volta a funcionar e entra na lista de confiáveis.'
+    'liberar'           = 'Liberar (no WebGuardian) desfaz o isolamento: você está dizendo "era seguro". O programa volta a funcionar. Se ele tem assinatura digital válida ou vem de fonte confiável (pasta de programas ou do Windows), entra na lista de confiáveis por 30 dias; senão, vale só desta vez e da próxima ele é avaliado de novo.'
     'apagar'            = 'Apagar ameaça elimina o item isolado de vez. Arquivos do Windows ou assinados por empresa nunca são apagados.'
     'assinatura'        = 'Assinatura digital é a "certidão" de um programa: mostra quem o fez e garante que ninguém o alterou. Programa sem assinatura não é necessariamente vírus, mas não dá para saber de onde veio.'
     'proxy'             = 'Proxy é um intermediário: se alguém configura um, toda a sua internet passa por ele, e ele pode ler ou trocar o que você vê. Truque comum para roubar senhas.'

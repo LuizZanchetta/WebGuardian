@@ -360,7 +360,35 @@ $script:CacheAssinatura = @{}
 
 # ---------------- Programas confiáveis (os que você liberou; editável no painel) ----------------
 # Guarda caminho + SHA-256: se o arquivo for trocado por outro no mesmo lugar, a confiança deixa de valer.
+# Regra do Luiz (30/11/2026): cada "Fui eu"/Liberar vale no máximo $DiasConfianca dias, e só para arquivo com
+# assinatura digital válida ou de fonte conhecida e confiável (o "selo"). Sem selo, vale só para aquela vez:
+# na próxima análise o WebGuardian pede a sua avaliação de novo.
 $ArqConfiaveis = Join-Path $Pasta 'confiaveis.json'
+$DiasConfianca = 30
+function Get-SeloConfianca([string]$Caminho) {
+    # '' = sem assinatura válida e sem fonte conhecida. Fonte conhecida (sem internet): arquivo do próprio Windows
+    # (dono TrustedInstaller) ou instalado na pasta de programas, que só Administradores alteram.
+    if (-not $Caminho -or -not (Test-Path -LiteralPath $Caminho -PathType Leaf -ErrorAction SilentlyContinue)) { return '' }
+    $ed = Get-Editor $Caminho
+    if ($ed -eq 'microsoft') { return 'assinado pela Microsoft' }
+    if ($ed -like 'assinado:*') { return "assinado por $($ed.Substring(9))" }
+    $c = ''; try { $c = [IO.Path]::GetFullPath($Caminho) } catch { return '' }
+    foreach ($s in $Config.PastasSuspeitas) { if ($c -like "*$s*") { return '' } }
+    foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+        if ($base -and $c.StartsWith("$($base.TrimEnd('\'))\", [StringComparison]::OrdinalIgnoreCase)) { return 'instalado na pasta de programas (so Administradores alteram)' }
+    }
+    if ($c.StartsWith("$env:SystemRoot\", [StringComparison]::OrdinalIgnoreCase)) {
+        try { if ((Get-Acl -LiteralPath $c).Owner -match 'TrustedInstaller') { return 'arquivo do proprio Windows' } } catch { }
+    }
+    return ''
+}
+function Get-ValidadeConfiavel($E) {
+    # Até quando a confiança vale; $null = vencida (mais de 30 dias) ou sem selo (lista de antes desta regra)
+    if (-not $E -or -not "$($E.selo)" -or -not "$($E.ate)") { return $null }
+    try { $d = [datetime]::ParseExact("$($E.ate)", 'yyyy-MM-dd HH:mm:ss', $null) } catch { return $null }
+    if ($d -le (Get-Date)) { return $null }
+    return $d
+}
 function Get-Confiaveis {
     if (-not (Test-Path $ArqConfiaveis)) { return @() }
     try { $l = Get-Content $ArqConfiaveis -Raw -Encoding UTF8 | ConvertFrom-Json; return @($l | Where-Object { $_ }) } catch { return @() }
@@ -370,26 +398,121 @@ function Save-Confiaveis($Lista) {
     $script:CacheAssinatura = @{}   # reavalia tudo com a lista nova
 }
 function Add-Confiavel([string]$Caminho, [string]$Motivo) {
-    if (-not $Caminho -or -not (Test-Path -LiteralPath $Caminho -PathType Leaf)) { return $false }
-    $h = (Get-FileHash -LiteralPath $Caminho -Algorithm SHA256).Hash
+    # Devolve o que aconteceu (texto para a resposta do Liberar), ou '' se o arquivo não existe
+    if (-not $Caminho -or -not (Test-Path -LiteralPath $Caminho -PathType Leaf)) { return '' }
     $l = @(Get-Confiaveis | Where-Object { $_.caminho -ne $Caminho })
-    $l += [pscustomobject]@{ caminho = $Caminho; sha256 = $h; desde = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'); motivo = $Motivo }
+    $selo = Get-SeloConfianca $Caminho
+    if (-not $selo) {
+        # Sem assinatura válida nem fonte conhecida: liberado só desta vez (e sai da lista, se estava)
+        Save-Confiaveis $l
+        Write-Log 'INFO' "Liberado so desta vez (sem assinatura valida nem fonte conhecida): $Caminho. Na proxima analise o WebGuardian pede a sua avaliacao de novo."
+        return 'sem assinatura valida nem fonte conhecida: liberado so desta vez (na proxima analise o WebGuardian pede a sua avaliacao de novo)'
+    }
+    $h = (Get-FileHash -LiteralPath $Caminho -Algorithm SHA256).Hash
+    $agora = Get-Date; $ate = $agora.AddDays($DiasConfianca)
+    $l += [pscustomobject]@{ caminho = $Caminho; sha256 = $h; desde = $agora.ToString('yyyy-MM-dd HH:mm:ss'); ate = $ate.ToString('yyyy-MM-dd HH:mm:ss'); selo = $selo; motivo = $Motivo }
     Save-Confiaveis $l
-    Write-Log 'INFO' "Programa adicionado aos confiaveis: $Caminho"
-    return $true
+    Write-Log 'INFO' "Programa adicionado aos confiaveis por $DiasConfianca dias (ate $($ate.ToString('dd/MM/yyyy')), $selo): $Caminho"
+    return "programa adicionado aos confiaveis por $DiasConfianca dias (ate $($ate.ToString('dd/MM/yyyy')); $selo)"
+}
+$script:ProxLimpezaConfiaveis = [datetime]::MinValue
+function Step-ConfiaveisVencidos {
+    # A cada hora: tira da lista quem passou de 30 dias. Listas de antes desta regra (sem validade) são conferidas
+    # uma vez: com assinatura válida ou fonte conhecida, valem 30 dias contados de quando você liberou; sem, saem.
+    if ((Get-Date) -lt $script:ProxLimpezaConfiaveis) { return }
+    $script:ProxLimpezaConfiaveis = (Get-Date).AddHours(1)
+    $l = @(Get-Confiaveis); if (-not $l.Count) { return }
+    $fica = @(); $mudou = $false
+    foreach ($e in $l) {
+        if (-not "$($e.ate)") {
+            $selo = ''; try { $selo = Get-SeloConfianca "$($e.caminho)" } catch { }
+            $desde = Get-Date; try { $desde = [datetime]::ParseExact("$($e.desde)", 'yyyy-MM-dd HH:mm:ss', $null) } catch { }
+            $e = [pscustomobject]@{ caminho = "$($e.caminho)"; sha256 = "$($e.sha256)"; desde = $desde.ToString('yyyy-MM-dd HH:mm:ss')
+                                    ate = $desde.AddDays($DiasConfianca).ToString('yyyy-MM-dd HH:mm:ss'); selo = $selo; motivo = "$($e.motivo)" }
+            $mudou = $true
+        }
+        if (Get-ValidadeConfiavel $e) { $fica += $e; continue }
+        $mudou = $true
+        $porque = 'passou de 30 dias'; if (-not "$($e.selo)") { $porque = 'sem assinatura valida nem fonte conhecida' }
+        Write-Log 'INFO' "Saiu dos confiaveis ($porque): $($e.caminho). Na proxima analise o WebGuardian pede a sua avaliacao de novo."
+    }
+    if ($mudou) { Save-Confiaveis $fica }
 }
 function Remove-Confiavel([int]$Indice) {
-    $l = @(Get-Confiaveis)
+    $l = @(Get-Confiaveis | Where-Object { Get-ValidadeConfiavel $_ })   # o mesmo número que o painel mostra
     if ($Indice -lt 0 -or $Indice -ge $l.Count) { return 'Item nao encontrado na lista de confiaveis.' }
     $sai = $l[$Indice].caminho
-    Save-Confiaveis @($l | Where-Object { $_.caminho -ne $sai })
+    Save-Confiaveis @(Get-Confiaveis | Where-Object { $_.caminho -ne $sai })
     Write-Log 'INFO' "Programa removido dos confiaveis: $sai"
     return "Removido dos confiaveis: $([IO.Path]::GetFileName($sai)). Ele volta a ser vigiado normalmente."
 }
+# ---------------- Lista de exceções (programas SEM assinatura que você aprovou de propósito) ----------------
+# Pedido do Luiz (30/11/2026). Sem assinatura, um Liberar vale só daquela vez; a exceção é a escolha explícita de
+# não ser perguntado de novo sobre ESTE arquivo. Não vence com o tempo, mas guarda o SHA-256: se o arquivo for
+# trocado (atualização, vírus no lugar), a exceção deixa de valer. Pôr na lista pede a confirmação do Windows.
+# Exceção nunca vale contra comando com padrão de ataque (download, código escondido, script remoto).
+$ArqExcecoes = Join-Path $Pasta 'excecoes.json'
+function Get-Excecoes {
+    if (-not (Test-Path $ArqExcecoes)) { return @() }
+    try { $l = Get-Content $ArqExcecoes -Raw -Encoding UTF8 | ConvertFrom-Json; return @($l | Where-Object { $_ }) } catch { return @() }
+}
+function Save-Excecoes($Lista) {
+    ConvertTo-Json -InputObject @($Lista) -Depth 3 | Set-Content $ArqExcecoes -Encoding UTF8
+    $script:CacheAssinatura = @{}   # reavalia tudo com a lista nova
+}
+function Get-ExeDoItem($Item) {
+    # O programa por trás de um item da quarentena (só programas; IP, conta, proxy... não têm)
+    switch ("$($Item.Tipo)") {
+        'Processo'      { return "$($Item.Desfazer.Caminho)" }
+        { $_ -in 'Servico', 'Tarefa' } { return "$($Item.Desfazer.Exe)" }
+        'Inicializacao' { return "$(Get-ExeDeComando "$($Item.Desfazer.Valor)")" }
+    }
+    return ''
+}
+function Add-Excecao([string]$Caminho, [string]$Motivo) {
+    if (-not $Caminho -or -not (Test-Path -LiteralPath $Caminho -PathType Leaf)) { return 'O programa nao existe mais nesse caminho: nada a colocar na lista de excecoes.' }
+    $selo = Get-SeloConfianca $Caminho
+    if ($selo) { return "Este programa tem $selo`: ele nao precisa da lista de excecoes. Ao liberar, fica nos confiaveis por $DiasConfianca dias." }
+    $h = (Get-FileHash -LiteralPath $Caminho -Algorithm SHA256).Hash
+    $l = @(Get-Excecoes | Where-Object { $_.caminho -ne $Caminho })
+    $l += [pscustomobject]@{ caminho = $Caminho; sha256 = $h; desde = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'); motivo = $Motivo }
+    Save-Excecoes $l
+    Write-Log 'INFO' "Programa SEM assinatura posto na lista de excecoes: $Caminho ($Motivo)"
+    return "Na lista de excecoes: $([IO.Path]::GetFileName($Caminho)). Ele nao e mais isolado nem perguntado enquanto for este mesmo arquivo."
+}
+function Remove-Excecao([int]$Indice) {
+    $l = @(Get-Excecoes)
+    if ($Indice -lt 0 -or $Indice -ge $l.Count) { return 'Item nao encontrado na lista de excecoes.' }
+    $sai = $l[$Indice].caminho
+    Save-Excecoes @($l | Where-Object { $_.caminho -ne $sai })
+    Write-Log 'INFO' "Programa tirado da lista de excecoes: $sai"
+    return "Tirado das excecoes: $([IO.Path]::GetFileName($sai)). Ele volta a ser vigiado e avaliado a cada vez."
+}
+function Test-Excecao([string]$Caminho) {
+    if (-not $Caminho) { return $false }
+    $e = @(Get-Excecoes | Where-Object { $_.caminho -eq $Caminho })
+    if (-not $e.Count) { return $false }
+    try { return ((Get-FileHash -LiteralPath $Caminho -Algorithm SHA256).Hash -eq $e[0].sha256) } catch { return $false }
+}
+function Invoke-ExcecaoItem([string]$Id) {
+    # Painel: "Exceção" num item isolado (libera e põe na lista) ou num programa já liberado (só põe na lista)
+    $i = @(Get-Quarentena | Where-Object { "$($_.Id)" -eq $Id }) | Select-Object -First 1
+    if (-not $i) { return 'Nenhum item com esse numero.' }
+    $exe = Get-ExeDoItem $i
+    if (-not $exe) { return "O #$Id nao e um programa: a lista de excecoes vale so para programas." }
+    if ("$($i.Estado)" -notin 'ISOLADO', 'LIBERADO') { return "O #$Id ja foi decidido ($("$($i.Estado)".ToLower()))." }
+    if (Get-SeloConfianca $exe) { return Add-Excecao $exe '' }   # assinado: explica e não muda nada
+    # Primeiro a exceção: assim o Liberar já sabe que não é "só desta vez"
+    $msgs = @(Add-Excecao $exe "Excecao pedida por voce (#$($i.Id) $($i.Tipo))")
+    if ("$($i.Estado)" -eq 'ISOLADO' -and (Test-Excecao $exe)) { $msgs += Invoke-AcaoItem 'liberar' $Id }
+    return ($msgs -join "`n")
+}
+
 function Test-Confiavel([string]$Caminho) {
     if (-not $Caminho) { return $false }
     $e = @(Get-Confiaveis | Where-Object { $_.caminho -eq $Caminho })
     if (-not $e.Count) { return $false }
+    if (-not (Get-ValidadeConfiavel $e[0])) { return $false }   # mais de 30 dias, ou sem assinatura nem fonte conhecida
     try { return ((Get-FileHash -LiteralPath $Caminho -Algorithm SHA256).Hash -eq $e[0].sha256) } catch { return $false }
 }
 
@@ -412,6 +535,7 @@ function Test-Suspeito([string]$Caminho) {
     }
     $res = ($emPasta -and -not $assinado)
     if ($res -and (Test-Confiavel $Caminho)) { $res = $false }   # você liberou ESTE arquivo antes (mesmo SHA-256)
+    if ($res -and (Test-Excecao $Caminho)) { $res = $false }     # está na sua lista de exceções (mesmo SHA-256)
     $script:CacheAssinatura[$chave] = $res
     return $res
 }
@@ -1708,10 +1832,12 @@ function Invoke-AcaoItem([string]$Acao, [string]$Id) {
             switch ($Acao) {
                 'liberar'   { $u = @(Undo-Item $i) | Where-Object { $_ -is [string] } | Select-Object -Last 1
                               $i.Estado = 'LIBERADO'; $r = 'isolamento desfeito'; if ($u) { $r = $u }
-                              # Você disse que o programa é seguro: ele entra na lista de confiáveis (só ESTE arquivo, pelo SHA-256)
-                              $exeConf = switch ("$($i.Tipo)") { 'Processo' { $i.Desfazer.Caminho } 'Servico' { $i.Desfazer.Exe } 'Tarefa' { $i.Desfazer.Exe }
-                                                                 'Inicializacao' { Get-ExeDeComando $i.Desfazer.Valor } default { $null } }
-                              if ($exeConf) { try { if (Add-Confiavel "$exeConf" "Liberado por voce (#$($i.Id) $($i.Tipo))") { $r += '; programa adicionado aos confiaveis' } } catch { } } }
+                              # Você disse que o programa é seguro: com assinatura válida ou fonte conhecida, ele entra na lista de
+                              # confiáveis por 30 dias (só ESTE arquivo, pelo SHA-256); sem, vale só desta vez
+                              # (na lista de exceções: já vale para sempre enquanto for o mesmo arquivo)
+                              $exeConf = Get-ExeDoItem $i
+                              if ($exeConf -and (Test-Excecao $exeConf)) { $r += '; programa na sua lista de excecoes' }
+                              elseif ($exeConf) { try { $rc = Add-Confiavel "$exeConf" "Liberado por voce (#$($i.Id) $($i.Tipo))"; if ($rc) { $r += "; $rc" } } catch { } } }
                 'apagar'    { $r = Remove-Ameaca $i; $i.Estado = 'APAGADO' }
                 'confirmar' { $i.Estado = 'AMEACA CONFIRMADA'; $r = 'mantido isolado' }
             }
@@ -1950,6 +2076,7 @@ function Get-Classificacao([string]$Exe, [string]$Argumentos, [string]$ClassId) 
     $arq = Resolve-Programa $Exe
     if ($texto -match $PadraoAtaque) { return @{ Nivel = 'isolar'; Arquivo = $arq; Motivo = 'comando com padrao de ataque (download, codigo escondido ou script remoto)' } }
     if (Test-Confiavel $arq) { return @{ Nivel = 'assinado'; Arquivo = $arq; Motivo = 'na sua lista de programas confiaveis' } }
+    if (Test-Excecao $arq) { return @{ Nivel = 'assinado'; Arquivo = $arq; Motivo = 'na sua lista de excecoes (programa sem assinatura aprovado por voce)' } }
     if (Test-Suspeito $arq) { return @{ Nivel = 'isolar'; Arquivo = $arq; Motivo = 'programa sem assinatura em pasta suspeita' } }
     $ed = Get-Editor $arq
     $nome = [IO.Path]::GetFileName("$arq").ToLower()
@@ -2159,6 +2286,14 @@ function Get-TextoConfirmacao([string]$Acao, [string]$Id, $Valor = $null) {
             $lista = ($alvo | Select-Object -First 4 | ForEach-Object { "#$($_.Id) $($_.Tipo): $($_.Alvo)" }) -join "`n"
             if ($alvo.Count -gt 4) { $lista += "`n... e mais $($alvo.Count - 4)" }
             return "Liberar $($alvo.Count) item(ns) isolado(s)?`n$lista" }
+        'excecao' {
+            # Exceção diminui a proteção de vez (para este arquivo): só com a janela do Windows
+            $i = @(Get-Quarentena | Where-Object { "$($_.Id)" -eq $Id -and "$($_.Estado)" -in 'ISOLADO', 'LIBERADO' }) | Select-Object -First 1
+            if (-not $i) { return $null }
+            $exe = Get-ExeDoItem $i
+            if (-not $exe) { return $null }
+            $lib = ''; if ("$($i.Estado)" -eq 'ISOLADO') { $lib = "`nO item #$($i.Id) tambem sera liberado." }
+            return "Colocar este programa SEM assinatura na lista de excecoes?`n$exe`nEle deixa de ser isolado e perguntado enquanto for este mesmo arquivo.$lib" }
         'restaurarRede' { return 'Reconectar este PC a internet (religar Wi-Fi e cabo)?' }
         'pua'   { if ($Id -ne 'ligar') { return 'Desligar o BLOQUEIO de aplicativos indesejados do Defender (voltar ao modo so registro)?' } }
         'nuvem' { if ($Id -ne 'alto') { return 'Baixar o bloqueio na nuvem do Defender para o nivel padrao?' } }
@@ -2167,11 +2302,14 @@ function Get-TextoConfirmacao([string]$Acao, [string]$Id, $Valor = $null) {
         'limparAmeacas'   { return "Esconder do painel a lista de ameacas ja detectadas?`n(O historico oficial continua no Defender.)" }
         'limparHistorico' { return "Limpar o historico de itens ja liberados ou apagados?`n(Os pendentes continuam.)" }
         'vigiaResposta' {
-            # "Fui eu" deixa o alerta como inofensivo e o Vigia não pergunta mais sobre aquilo: só com a confirmação do Windows
+            # "Fui eu" deixa o alerta como inofensivo: só com a confirmação do Windows. O Vigia só lembra por 30 dias
+            # quando o programa tem assinatura válida (o "selo" da análise); sem ela, vale só para este aviso.
             if ("$Valor" -eq 'sim') {
                 $al = $null; try { $al = @(@(Read-JsonVigia 'alertas.json') | Where-Object { $_ -and "$($_.id)" -eq $Id }) | Select-Object -First 1 } catch { }
                 $t = 'este aviso'; if ($al) { $t = "$($al.titulo)" }
-                return "Responder FUI EU ao Vigia?`n$t`nEle passa a tratar isso como seu e nao pergunta de novo."
+                $vale = 'Vale so para este aviso: se acontecer de novo, ele pede a sua avaliacao outra vez.'
+                if ($al -and "$($al.selo)" -and "$($al.chave)") { $vale = "Ele lembra disso por $DiasConfianca dias ($($al.selo)); depois pergunta de novo." }
+                return "Responder FUI EU ao Vigia?`n$t`n$vale"
             } }
         'esquecerCompactado' {
             $p = @(Get-Protegidos | Where-Object { "$($_.id)" -eq $Id }) | Select-Object -First 1
@@ -3241,7 +3379,7 @@ function Get-RespostaItemAgente([string]$ItemId, [string]$Modo) {
         'fui_eu' {
             if ($decidido) { return New-RespostaAgente "Certo. O #$ItemId já foi decidido (está $estadoTxt), então não há nada a fazer." $f 'item' $ref }
             if ($an.veredito -eq 'ameaca') { return New-RespostaAgente "Mesmo tendo sido você, eu não liberaria o #$($ItemId): $($an.resumo) Se veio de um site oficial e você tem certeza, use o botão Liberar no item; o Windows pede a sua confirmação." $f 'item' $ref }
-            return New-RespostaAgente "Então é seu: pode liberar o #$ItemId pelo botão Liberar no item (o Windows pede a sua confirmação). Ele entra na lista de programas confiáveis e não é isolado de novo." $f 'item' $ref
+            return New-RespostaAgente "Então é seu: pode liberar o #$ItemId pelo botão Liberar no item (o Windows pede a sua confirmação). Se o programa tem assinatura digital válida ou vem de fonte confiável, ele fica na lista de confiáveis por 30 dias; senão, vale só desta vez e, da próxima vez que eu o analisar, peço a sua avaliação de novo. Se é um programa sem assinatura que você usa sempre, o botão Exceção no item o coloca na lista de exceções (o Windows pede a sua confirmação)." $f 'item' $ref
         }
         'nao_fui_eu' {
             $l = New-Object System.Collections.Generic.List[string]
@@ -3697,12 +3835,17 @@ function Get-EstadoPainel {
         versao      = $VersaoGuardiao
         varreduraAuto = $(if (Test-Path $ArqVarreduraAuto) { (Get-Content $ArqVarreduraAuto -Raw).Trim() } else { '' })
         novaVersao  = $script:VersaoNova
-        confiaveis  = @(Get-Confiaveis | ForEach-Object { @{ caminho = "$($_.caminho)"; desde = "$($_.desde)"; motivo = "$($_.motivo)" } })
+        confiaveis  = @(Get-Confiaveis | Where-Object { Get-ValidadeConfiavel $_ } | ForEach-Object { @{ caminho = "$($_.caminho)"; desde = "$($_.desde)"; ate = "$($_.ate)"; selo = "$($_.selo)"; motivo = "$($_.motivo)" } })
         autenticidade = $(if (-not $script:Autenticidade) { try { Update-Autenticidade } catch { } }
                           $a = $script:Autenticidade
                           if ($a) { @{ estado = $a.estado; versao = $a.versao; impressao = $a.impressao; fonte = $a.fonte; problemas = @($a.problemas | Select-Object -First 5) } })
-        quarentena  = @(Get-Quarentena | Sort-Object { [int]$_.Id } -Descending | ForEach-Object {
-                          @{ id = $_.Id; tipo = "$($_.Tipo)"; alvo = "$($_.Alvo)"; motivo = "$($_.Motivo)"; quando = "$($_.Quando)"; estado = "$($_.Estado)" } })
+        quarentena  = @($exc = @(Get-Excecoes | ForEach-Object { "$($_.caminho)" })
+                        Get-Quarentena | Sort-Object { [int]$_.Id } -Descending | ForEach-Object {
+                          # programa: o arquivo por trás do item; excecao: já está na lista de exceções
+                          $pg = ''; try { $pg = Get-ExeDoItem $_ } catch { }
+                          @{ id = $_.Id; tipo = "$($_.Tipo)"; alvo = "$($_.Alvo)"; motivo = "$($_.Motivo)"; quando = "$($_.Quando)"; estado = "$($_.Estado)"
+                             programa = $pg; excecao = [bool]($pg -and $exc -contains $pg) } })
+        excecoes    = @(Get-Excecoes | ForEach-Object { @{ caminho = "$($_.caminho)"; desde = "$($_.desde)"; motivo = "$($_.motivo)" } })
         log         = $log
         conexoes    = @($conexoes)
         agente      = $(try { Get-EstadoAgente } catch { $null })
@@ -3900,6 +4043,8 @@ function Invoke-PedidoPainel($ctx) {
             $msg = switch ($acaoPedida) {
                 'exportar'        { Export-Relatorio }
                 'removerConfiavel' { $n = 0; if ([int]::TryParse($id, [ref]$n)) { Remove-Confiavel $n } else { 'Item invalido.' } }
+                'excecao'          { Invoke-ExcecaoItem $id }
+                'removerExcecao'   { $n = 0; if ([int]::TryParse($id, [ref]$n)) { Remove-Excecao $n } else { 'Item invalido.' } }
                 'liberar'         { Invoke-AcaoItem 'liberar' $id }
                 'apagar'          { Invoke-AcaoItem 'apagar' $id }
                 'isolarRede'      { Invoke-IsolarRede }
@@ -4120,7 +4265,8 @@ function Get-EstadoVigiaPainel {
     if ($e) { $r.modo = "$($e.modo)"; $r.ultimaConferencia = "$($e.ultimaConfVigia)"; $r.ultimaVerifWG = "$($e.ultimaVerifWG)" }
     $al = @(Read-JsonVigia 'alertas.json'); $al = @($al | Where-Object { $_ })
     $r.perguntas = @($al | Where-Object { $_.pergunta -and -not $_.resposta } | Select-Object -Last 10 | ForEach-Object {
-        @{ id = [int]$_.id; quando = "$($_.quando)"; titulo = "$($_.titulo)"; explicacao = "$($_.explicacao)"; pergunta = "$($_.pergunta)" } })
+        $vale = 'só para este aviso'; if ("$($_.selo)" -and "$($_.chave)") { $vale = "$DiasConfianca dias ($($_.selo))" }
+        @{ id = [int]$_.id; quando = "$($_.quando)"; titulo = "$($_.titulo)"; explicacao = "$($_.explicacao)"; pergunta = "$($_.pergunta)"; vale = $vale } })
     $r.recentes = @($al | Where-Object { $_.resposta -ne 'historico' } | Select-Object -Last 6 | ForEach-Object {
         @{ id = [int]$_.id; quando = "$($_.quando)"; titulo = "$($_.titulo)"; veredito = "$($_.veredito)"; resposta = "$($_.resposta)"; respostaTexto = "$($_.respostaTexto)"; recomendacao = "$($_.recomendacao)"; msg = "$($_.msg)" } })
     # Para o gráfico: quantos avisos o Vigia classificou em cada veredito nas últimas 24 h
@@ -4718,6 +4864,7 @@ switch ($PSCmdlet.ParameterSetName) {
                 try { Step-PedidoVigia } catch { Write-Log 'INFO' "Erro no pedido do Vigia: $_" }    # Atualizar vindo de versão antiga: instala o Vigia junto
                 try { Test-VigiaJunto } catch { Write-Log 'INFO' "Erro ao conferir o Vigia: $_" }    # a cada 10 min: o Vigia oficial está instalado e rodando?
                 try { Step-AvisosVigia } catch { }                                                   # avisos do Vigia pelo ícone do WebGuardian
+                try { Step-ConfiaveisVencidos } catch { Write-Log 'INFO' "Erro ao conferir a validade dos confiaveis: $_" }   # 1x por hora: confiança vale 30 dias
                 try { Step-VarreduraAutomatica } catch { Write-Log 'INFO' "Erro na verificacao automatica: $_" }   # 1x por dia, sem abrir nada
                 try { Step-Agente } catch { Write-Log 'INFO' "Erro no agente do painel: $_" }   # análises, regras de emergência e relatório do dia
                 $desde = $agora.AddSeconds(-10)   # sobreposicao; duplicados sao ignorados pelo RecordId

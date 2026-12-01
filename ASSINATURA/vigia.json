@@ -3,9 +3,9 @@
   "versao": "2.2.0",
   "fonteOficial": "https://github.com/LuizZanchetta/WebGuardian",
   "impressaoDigital": "WG-D0C5-ACA9-5777-6D53-ED11",
-  "assinadoEm": "2026-11-30 20:27",
+  "assinadoEm": "2026-11-30 21:05",
   "arquivos": {
-    "vigia/Vigia.ps1": "5428fafb811a927579cbb82b81833a4a44d9d2f770b3c6efc679d573523f6bcb",
+    "vigia/Vigia.ps1": "3f421c9ee7dee4030305f44ee1baf2c909d0ca49aa6494ddc9afec0cba8edef2",
     "vigia/PAUSAR VIGIA.bat": "bf5d2ef191f683bc78d1b80de66013a6d3bbd2d20b30940d836f1df4adc3b67d",
     "vigia/LIMPAR BLOQUEIOS DO VIGIA.bat": "475a9bfdcf66f5a68baa8639972e7101c4a6b8e796d1a278193b83ff9a939be3"
   }

@@ -8,9 +8,9 @@ com o Windows Defender.
 > **Tudo roda só no seu computador.** Não há servidor, conta, nem envio de dados seus para a
 > internet. Cada pessoa que instala tem o seu WebGuardian independente.
 
-**Versão atual: 2.1.1**
+**Versão atual: 2.2.0**
 
-### ⬇️ [Baixar o WebGuardian 2.1.1 (versão mais recente)](https://github.com/LuizZanchetta/WebGuardian/archive/refs/tags/v2.1.1.zip)
+### ⬇️ [Baixar o WebGuardian 2.2.0 (versão mais recente)](https://github.com/LuizZanchetta/WebGuardian/archive/refs/tags/v2.2.0.zip)
 
 O que mudou nesta versão e nas anteriores: **[Releases](https://github.com/LuizZanchetta/WebGuardian/releases/latest)**.
 Depois de baixar, siga a [Instalação](#instalação).
@@ -173,7 +173,7 @@ Abra pelo atalho **WebGuardian** ou dê dois cliques no **escudo perto do relóg
 | **Atividade** | Tudo o que o WebGuardian registrou **desde que o PC foi ligado** |
 | **Conexões** | Programas conectados à internet agora (suspeitos em destaque) |
 | **Antivírus** | Antivírus ativo (Defender ou outro, como o Avast), base de ameaças, proteções extras, verificações, ameaças e downloads verificados |
-| **Histórico** | Decisões já tomadas, **Exportar relatório** (HTML para salvar em PDF + planilha CSV na Área de Trabalho) e a lista de **programas confiáveis** (os que você liberou; vale só para o mesmo arquivo) |
+| **Histórico** | Decisões já tomadas, **Exportar relatório** (HTML para salvar em PDF + planilha CSV na Área de Trabalho) e a lista de **programas confiáveis** (os que você liberou; vale só para o mesmo arquivo, por 30 dias, e só se ele tiver assinatura digital válida ou vier de fonte confiável; sem isso, a liberação vale só daquela vez) e a **lista de exceções** (programas sem assinatura que você aprovou pelo botão Exceção; sem prazo, só para o mesmo arquivo) |
 | **Agente IA** | Conversa com o agente, o que ele fez sozinho (com **Desfazer**), resumos do dia e a **autonomia** dele (regras de emergência) |
 
 ### Agente do painel
@@ -402,6 +402,11 @@ powershell -ExecutionPolicy Bypass -File app\compilar.ps1
 
 Notas completas de cada versão: [CHANGELOG](CHANGELOG.md) e [Releases](https://github.com/LuizZanchetta/WebGuardian/releases).
 
+- **2.2.0** — verificação própria com a base do antivírus, que abre compactados (com senha por
+  último); o Vigia vem junto, na mesma versão, e o WebGuardian vigia o Vigia de volta; um só
+  aplicativo, que coopera com o Controle Inteligente de Aplicativos; painel reorganizado; "Fui eu" e
+  Liberar valem no máximo 30 dias, só com assinatura válida ou fonte confiável; lista de exceções
+  para programas sem assinatura.
 - **2.1.1** — ícone flutuante do agente: a mesma conversa em qualquer aba do painel.
 - **2.1.0** — agente no painel (local, sem internet): análise de cada item isolado, conversa que
   entende o contexto, resumo do dia e regras de emergência; sem janela preta ao ligar o PC; mesmo

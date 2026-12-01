@@ -892,6 +892,11 @@ body.fab-on .toast{bottom:116px}
       <div class="sec-t"><h2 id="h-conf">Programas confiáveis</h2><span class="badge" id="n-conf">0</span>
         <span class="end sub">Os que você liberou. Vale só para o mesmo arquivo: se ele for trocado, volta a ser vigiado.</span></div>
       <ul class="dls" id="conf-lista"></ul>
+    </section>
+    <section class="s16" aria-labelledby="h-exc">
+      <div class="sec-t"><h2 id="h-exc">Exceções</h2><span class="badge" id="n-exc">0</span>
+        <span class="end sub">Programas sem assinatura aprovados por você, sem prazo. Vale só para o mesmo arquivo: se ele for trocado ou atualizado, volta a ser avaliado.</span></div>
+      <ul class="dls" id="exc-lista"></ul>
     </section></div>
   </div>
   <!-- ============================ AGENTE IA ============================ -->
@@ -1038,7 +1043,7 @@ const TIPOS = {
 const CAMADA_NOME = {1:'Logons', 2:'Programas', 3:'Rede'};
 const LIBERAR = {
   IP:'Remove o bloqueio do firewall. Esse endereço volta a poder se conectar ao seu PC.',
-  Processo:'Descongela o programa e devolve o acesso dele à internet.', Usuario:'Reativa a conta de usuário.',
+  Processo:'Descongela o programa e devolve o acesso dele à internet. Sem assinatura digital válida, vale só desta vez: da próxima vez que ele for analisado, o WebGuardian pede a sua avaliação de novo.', Usuario:'Reativa a conta de usuário.',
   Administrador:'Devolve essa conta ao grupo Administradores.', Servico:'Reativa o serviço como estava antes.',
   Tarefa:'Reativa a tarefa agendada.', Inicializacao:'Recoloca o programa para iniciar com o Windows.',
   Arquivo:'Devolve o arquivo baixado para a pasta de onde ele saiu. Só libere se você confia na origem.',
@@ -1060,7 +1065,9 @@ const APAGAR = {
   Proxy:'A mudança continua desfeita: o proxy fica como estava antes.', Hosts:'As linhas novas continuam fora do arquivo hosts.',
   DNS:'O DNS continua como estava antes.', RDP:'O acesso remoto continua desligado.', Firewall:'Apaga a regra do firewall.'
 };
+const TXT_EXCECAO = 'Um programa sem assinatura digital não tem como mostrar quem o fez. Na lista de exceções, ele deixa de ser isolado e perguntado enquanto for este mesmo arquivo (se for trocado ou atualizado, volta a ser avaliado). Só use para programas que você conhece e usa sempre.';
 const CONFIRMA = {
+  removerExcecao:['Tirar das exceções?','O programa volta a ser vigiado e avaliado a cada vez: sem assinatura, pode ser isolado de novo.','Tirar da lista',false,'i-shield'],
   scanOffline:['Reiniciar e verificar offline?','O computador vai reiniciar agora e o Defender analisa tudo antes do Windows carregar, em cerca de 15 minutos. Salve seus arquivos antes.','Reiniciar agora',true,'i-rocket',{foco:'sim'}],
   isolarRede:['Desconectar da internet?','Wi-Fi e cabo serão desligados. Ninguém de fora acessa o PC até você reconectar por este painel.','Desconectar agora',true,'i-unplug',{foco:'sim'}],
   removerConfiavel:['Tirar dos confiáveis?','O programa volta a ser vigiado normalmente e pode ser isolado de novo se parecer suspeito.','Tirar da lista',false,'i-shield'],
@@ -1275,7 +1282,14 @@ function renderFila(pend) {
     bl.onclick = async () => { if (await confirmar('Liberar este item?', it.alvo, (LIBERAR[it.tipo] || 'Desfaz o isolamento.') + ' Depois, confirme na janela do Windows que vai aparecer.', 'Liberar item', false, 'i-undo')) executar('liberar', it.id, bl); };
     const ba = el('button','btn danger'); ba.append(icon('i-trash'), 'Apagar ameaça');
     ba.onclick = async () => { if (await confirmar('Apagar esta ameaça?', it.alvo, (APAGAR[it.tipo] || '') + ' Não dá para desfazer.', 'Apagar ameaça', true, 'i-trash')) executar('apagar', it.id, ba); };
-    acts.append(tm, bl, ba); row.append(piw, body, acts); row.dataset.id = it.id; f.append(row);
+    acts.append(tm, bl);
+    // Programa sem assinatura que você usa sempre: libera e põe na lista de exceções (não é perguntado de novo)
+    if (it.programa && !it.excecao) {
+      const bx = el('button','btn ghost'); bx.append(icon('i-shield'), 'Exceção'); bx.title = 'Liberar e colocar na lista de exceções';
+      bx.onclick = async () => { if (await confirmar('Colocar na lista de exceções?', it.programa, TXT_EXCECAO + ' O item também é liberado. Depois, confirme na janela do Windows que vai aparecer.', 'Colocar nas exceções', true, 'i-shield')) executar('excecao', it.id, bx); };
+      acts.append(bx);
+    }
+    acts.append(ba); row.append(piw, body, acts); row.dataset.id = it.id; f.append(row);
   }
 }
 
@@ -1395,7 +1409,10 @@ function render(s) {
       for (const [rot, val, cls] of [['Fui eu','sim','btn'], ['Não fui eu','nao','btn danger'], ['Não sei','naosei','btn ghost']]) {
         const b = el('button', cls, rot); b.type = 'button'; b.dataset.acao = 'vigiaResposta'; b.dataset.id = String(p.id); b.dataset.valor = val; bts.append(b);
       }
-      li.append(el('div', 'nm', p.pergunta), el('span', 'sub', [p.titulo, p.explicacao].filter(Boolean).join(' · ')), bts); ulP.append(li);
+      li.append(el('div', 'nm', p.pergunta), el('span', 'sub', [p.titulo, p.explicacao].filter(Boolean).join(' · ')));
+      // Regra dos 30 dias: "Fui eu" só fica guardado quando há assinatura válida ou fonte confiável
+      if (p.vale) li.append(el('span', 'sub', '“Fui eu” vale ' + acentuar(p.vale) + '.'));
+      li.append(bts); ulP.append(li);
     }
     // Vereditos recentes no mesmo formato da lista de alertas, com o aviso original do WebGuardian embaixo
     const ulR = $('vigia-rec'); ulR.replaceChildren();
@@ -1558,6 +1575,12 @@ function render(s) {
     const cx = el('div'); cx.append(el('div','nm', (TIPOS[h.tipo] || {nome:h.tipo}).nome));
     const sub = el('div','mono', h.alvo); sub.style.cssText = 'color:var(--ink-4);overflow:hidden;text-overflow:ellipsis'; sub.title = h.alvo; cx.append(sub); it.append(cx);
     const dc = td(null); dc.append(badge(lib ? 'Liberado' : h.estado === 'APAGADO' ? 'Apagado' : 'Confirmado', lib ? 'ok' : 'bad', true));
+    // Liberado "só desta vez" (sem assinatura): dá para pôr na lista de exceções
+    if (lib && h.programa && !h.excecao) {
+      const bx = el('button', 'btn ghost', 'Exceção'); bx.title = 'Colocar este programa na lista de exceções'; bx.style.marginLeft = '6px';
+      bx.onclick = async () => { if (await confirmar('Colocar na lista de exceções?', h.programa, TXT_EXCECAO + ' Depois, confirme na janela do Windows que vai aparecer.', 'Colocar nas exceções', true, 'i-shield')) executar('excecao', h.id, bx); };
+      dc.append(bx);
+    } else if (lib && h.excecao) dc.append(badge('Exceção', 'warn', true));
     const qd = td(rel(h.quando), 'dim col-when-h'); qd.title = curta(h.quando);
     tr.append(td('#' + h.id, 'mono dim'), it, dc, qd); th.append(tr);
   }
@@ -1569,11 +1592,24 @@ function render(s) {
   cf.forEach((c, i) => {
     const li = el('li'), di = el('span', 'di ok'); di.append(icon('i-shield-ok'));
     const meio = el('div'), nm = el('div', 'nm', String(c.caminho || '').split('\\').pop()); nm.title = c.caminho || '';
-    meio.append(nm, el('div', 'sub', (c.caminho || '') + (c.desde ? ' · desde ' + curta(c.desde.slice(8, 10) + '/' + c.desde.slice(5, 7) + '/' + c.desde.slice(0, 4) + ' ' + c.desde.slice(11, 16)).toLowerCase() : '')));
+    const dma = d => d.slice(8, 10) + '/' + d.slice(5, 7) + '/' + d.slice(0, 4);
+    meio.append(nm, el('div', 'sub', (c.caminho || '') + (c.desde ? ' · desde ' + curta(dma(c.desde) + ' ' + c.desde.slice(11, 16)).toLowerCase() : '')
+      + (c.ate ? ' · vale até ' + dma(c.ate) : '') + (c.selo ? ' · ' + acentuar(c.selo) : '')));
     const b = el('button', 'btn ghost', 'Tirar da lista'); b.dataset.acao = 'removerConfiavel'; b.dataset.id = String(i);
     li.append(di, meio, b); cl.append(li);
   });
-  if (!cf.length) cl.append(el('li', 'empty', 'Nenhum programa confiável ainda. Quando você libera um programa isolado, ele aparece aqui.'));
+  // Lista de exceções: programas sem assinatura aprovados por você (sem prazo; vale para o mesmo arquivo)
+  const ex = list(s.excecoes), xl = $('exc-lista'); xl.replaceChildren();
+  $('n-exc').textContent = ex.length; $('n-exc').className = 'badge' + (ex.length ? ' warn' : '');
+  ex.forEach((c, i) => {
+    const li = el('li'), di = el('span', 'di warn'); di.append(icon('i-shield'));
+    const meio = el('div'), nm = el('div', 'nm', String(c.caminho || '').split('\\').pop()); nm.title = c.caminho || '';
+    meio.append(nm, el('div', 'sub', (c.caminho || '') + (c.desde ? ' · desde ' + c.desde.slice(8, 10) + '/' + c.desde.slice(5, 7) + '/' + c.desde.slice(0, 4) : '')));
+    const b = el('button', 'btn ghost', 'Tirar da lista'); b.dataset.acao = 'removerExcecao'; b.dataset.id = String(i);
+    li.append(di, meio, b); xl.append(li);
+  });
+  if (!ex.length) xl.append(el('li', 'empty', 'Nenhuma exceção. Use o botão Exceção num programa sem assinatura isolado (Decisões) ou já liberado (Histórico) para não ser perguntado de novo sobre ele.'));
+  if (!cf.length) cl.append(el('li', 'empty', 'Nenhum programa confiável agora. Quando você libera um programa com assinatura digital válida ou de fonte confiável, ele fica aqui por 30 dias. Sem isso, a liberação vale só daquela vez.'));
 
   // Versão nova no GitHub oficial (o WebGuardian só avisa; quem decide atualizar é você)
   const nv = s.novaVersao;
