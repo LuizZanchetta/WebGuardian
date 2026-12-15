@@ -888,6 +888,11 @@ body.fab-on .toast{bottom:116px}
         <colgroup><col style="width:80px"><col><col style="width:150px"><col class="col-when-h" style="width:140px"></colgroup>
         <thead><tr><th>Item</th><th>Alvo</th><th>Decisão</th><th class="col-when-h">Quando</th></tr></thead><tbody id="hist"></tbody></table></div>
     </section>
+    <section class="s16" aria-labelledby="h-prog">
+      <div class="sec-t"><h2 id="h-prog">Programas aprovados</h2><span class="badge" id="n-prog">0</span>
+        <span class="end sub">Um “Fui eu” vale para o programa inteiro por 30 dias. Só aviso arquivos com menos de 70% de confiança.</span></div>
+      <ul class="dls" id="prog-lista"></ul>
+    </section>
     <section class="s16" aria-labelledby="h-conf">
       <div class="sec-t"><h2 id="h-conf">Programas confiáveis</h2><span class="badge" id="n-conf">0</span>
         <span class="end sub">Os que você liberou. Vale só para o mesmo arquivo: se ele for trocado, volta a ser vigiado.</span></div>
@@ -1070,6 +1075,7 @@ const CONFIRMA = {
   removerExcecao:['Tirar das exceções?','O programa volta a ser vigiado e avaliado a cada vez: sem assinatura, pode ser isolado de novo.','Tirar da lista',false,'i-shield'],
   scanOffline:['Reiniciar e verificar offline?','O computador vai reiniciar agora e o Defender analisa tudo antes do Windows carregar, em cerca de 15 minutos. Salve seus arquivos antes.','Reiniciar agora',true,'i-rocket',{foco:'sim'}],
   isolarRede:['Desconectar da internet?','Wi-Fi e cabo serão desligados. Ninguém de fora acessa o PC até você reconectar por este painel.','Desconectar agora',true,'i-unplug',{foco:'sim'}],
+  removerPrograma:['Tirar dos programas aprovados?','Os arquivos dele voltam a ser avaliados um a um, e o WebGuardian pode perguntar de novo.','Tirar da lista',false,'i-shield'],
   removerConfiavel:['Tirar dos confiáveis?','O programa volta a ser vigiado normalmente e pode ser isolado de novo se parecer suspeito.','Tirar da lista',false,'i-shield'],
   limparHistorico:['Limpar o histórico?','Remove da lista os itens já liberados ou apagados. Os pendentes continuam.','Limpar histórico',false,'i-history'],
   limparAmeacas:['Limpar a lista de ameaças?','Esconde daqui as ameaças já detectadas. O Windows Defender continua guardando o histórico oficial em Segurança do Windows › Histórico de proteção. Ameaças novas voltam a aparecer normalmente.','Limpar lista',false,'i-trash'],
@@ -1586,6 +1592,23 @@ function render(s) {
   }
   if (!hist.length) emptyRow(th, 4, 'Nenhuma decisão tomada ainda.');
 
+  // Programas aprovados: um "Fui eu" vale para o pacote inteiro; mostra a conferência e os arquivos com nota baixa
+  const pr = list(s.programas), pl = $('prog-lista'); pl.replaceChildren();
+  $('n-prog').textContent = pr.filter(p => p.estado === 'aprovado').length;
+  for (const p of pr) {
+    const ruins = list(p.baixos), apr = p.estado === 'aprovado', tom = p.estado === 'recusado' ? 'bad' : (!apr || p.nbaixos ? 'warn' : 'ok');
+    const li = el('li'), di = el('span', 'di ' + tom); di.append(icon(tom === 'ok' ? 'i-shield-ok' : 'i-shield'));
+    const meio = el('div'), nm = el('div', 'nm', p.nome || '—'); nm.title = p.raiz || '';
+    const sit = p.estado === 'recusado' ? 'Você não reconheceu: não abra e apague a pasta'
+      : !apr ? 'Esperando a sua resposta (Resumo, bloco Vigia)'
+      : (p.conferido ? p.total + (p.total === 1 ? ' arquivo conferido' : ' arquivos conferidos') : 'Conferindo os arquivos: ' + p.total + ' até agora')
+        + (p.ate ? ' · vale até ' + p.ate.slice(8, 10) + '/' + p.ate.slice(5, 7) + '/' + p.ate.slice(0, 4) : '');
+    meio.append(nm, el('div', 'sub', sit));
+    if (p.nbaixos) meio.append(el('div', 'sub', 'Abaixo de 70%: ' + ruins.map(a => a.nome + ' (' + a.pct + '%)').join(', ') + (p.nbaixos > ruins.length ? ' e mais ' + (p.nbaixos - ruins.length) : '')));
+    const b = el('button', 'btn ghost', 'Tirar da lista'); b.dataset.acao = 'removerPrograma'; b.dataset.id = String(p.id);
+    li.append(di, meio, b); pl.append(li);
+  }
+  if (!pr.length) pl.append(el('li', 'empty', 'Nenhum programa aprovado agora. Quando você baixa um programa e responde “Fui eu”, ele aparece aqui.'));
   // Programas confiáveis (os que você liberou): dá para tirar da lista
   const cf = list(s.confiaveis), cl = $('conf-lista'); cl.replaceChildren();
   $('n-conf').textContent = cf.length;

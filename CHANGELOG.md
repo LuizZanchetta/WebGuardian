@@ -2,6 +2,28 @@
 
 Cada versão é publicada em [Releases](https://github.com/LuizZanchetta/WebGuardian/releases) com a etiqueta `vX.Y.Z`. Toda versão oficial é assinada digitalmente: a impressão digital precisa ser **`WG-D0C5-ACA9-5777-6D53-ED11`**.
 
+## 2.3.0 — 2026-12-14
+
+**Um "Fui eu" vale para o programa inteiro**
+
+### Uma pergunta por programa, não uma por arquivo
+- Um programa baixado traz dezenas de arquivos (bibliotecas, traduções...). Quando eles não têm assinatura digital, o WebGuardian avisava e perguntava um por um. Agora ele reconhece a **pasta do programa** e pergunta **uma vez só**.
+- Depois do **Fui eu** (ou de um **Liberar**), a aprovação vale para o programa inteiro por **30 dias**, inclusive quando ele acessa a internet ou inicia com o Windows.
+- Arquivo solto, em Downloads ou na Área de Trabalho, continua sendo avaliado sozinho, como antes.
+
+### Nota de confiança de 0 a 100% para cada arquivo
+- **70% ou mais:** passa sem perguntar. **De 40% a 69%:** avisa e pergunta só por aquele arquivo. **Menos de 40%:** vai para a quarentena.
+- A nota usa o que dá para conferir neste PC: se o arquivo faz parte do pacote, o resultado do antivírus, a assinatura digital, o tipo do arquivo, comandos comuns em ataques, nomes que imitam programas do Windows e se o arquivo apareceu ou mudou depois da aprovação.
+- Cada nota vale só para aquele arquivo exato (SHA-256). Se ele for trocado, ganha nota nova.
+- **Nunca passam, nem com "Fui eu":** arquivo apontado pelo antivírus e golpe grave, como extensão falsa. Comando com padrão de ataque continua isolado mesmo num programa aprovado.
+
+### Painel e Vigia
+- Nova lista **Programas aprovados** no Histórico: até quando vale, quantos arquivos foram conferidos, quais ficaram abaixo de 70% e o botão **Tirar da lista**.
+- O Vigia faz a pergunta pelo programa inteiro e responde sozinho as perguntas antigas do mesmo programa.
+
+### Bom saber
+- Se você atualizar o programa na mesma pasta mais de 24 h depois de aprovar, os arquivos novos sem assinatura ficam com 65% e são avisados de novo (no máximo 5 avisos). É de propósito: um arquivo estranho colocado depois nessa pasta não passa despercebido.
+
 ## 2.2.0 — 2026-11-30
 
 **Verificação própria do WebGuardian, que abre compactados, o Vigia vindo junto e o agente conferindo**

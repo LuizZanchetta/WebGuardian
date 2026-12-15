@@ -8,9 +8,9 @@ com o Windows Defender.
 > **Tudo roda só no seu computador.** Não há servidor, conta, nem envio de dados seus para a
 > internet. Cada pessoa que instala tem o seu WebGuardian independente.
 
-**Versão atual: 2.2.0**
+**Versão atual: 2.3.0**
 
-### ⬇️ [Baixar o WebGuardian 2.2.0 (versão mais recente)](https://github.com/LuizZanchetta/WebGuardian/archive/refs/tags/v2.2.0.zip)
+### ⬇️ [Baixar o WebGuardian 2.3.0 (versão mais recente)](https://github.com/LuizZanchetta/WebGuardian/archive/refs/tags/v2.3.0.zip)
 
 O que mudou nesta versão e nas anteriores: **[Releases](https://github.com/LuizZanchetta/WebGuardian/releases/latest)**.
 Depois de baixar, siga a [Instalação](#instalação).
@@ -402,6 +402,8 @@ powershell -ExecutionPolicy Bypass -File app\compilar.ps1
 
 Notas completas de cada versão: [CHANGELOG](CHANGELOG.md) e [Releases](https://github.com/LuizZanchetta/WebGuardian/releases).
 
+- **2.3.0** — um "Fui eu" vale para o programa inteiro: o WebGuardian reconhece a pasta do programa,
+  pergunta uma vez e dá uma nota de confiança a cada arquivo; só avisa os que ficam abaixo de 70%.
 - **2.2.0** — verificação própria com a base do antivírus, que abre compactados (com senha por
   último); o Vigia vem junto, na mesma versão, e o WebGuardian vigia o Vigia de volta; um só
   aplicativo, que coopera com o Controle Inteligente de Aplicativos; painel reorganizado; "Fui eu" e

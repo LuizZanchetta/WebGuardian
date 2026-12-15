@@ -70,7 +70,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$VersaoVigia = '2.2.0'   # a mesma do WebGuardian: os dois são lançados, instalados e atualizados juntos
+$VersaoVigia = '2.3.0'   # a mesma do WebGuardian: os dois são lançados, instalados e atualizados juntos
 
 # ============================== CONFIGURAÇÃO ==============================
 $PastaVigia      = Join-Path $env:ProgramData 'GuardiaoVigia'
@@ -189,6 +189,9 @@ function Get-AlertasVigia {
     foreach ($a in @($l)) {
         if (-not $a) { continue }
         # Alertas guardados por versões anteriores: sem selo = o "Fui eu" vale só para aquele aviso
+        # Aviso de download de antes do contexto do programa: só tem o nome do arquivo
+        if (-not $a.PSObject.Properties['legado']) { $a | Add-Member -NotePropertyName 'legado' -NotePropertyValue ([bool]("$($a.msg)" -match '^\[Download\] .+ - ')) }
+        foreach ($c in 'programa', 'arquivoProg') { if (-not $a.PSObject.Properties[$c]) { $a | Add-Member -NotePropertyName $c -NotePropertyValue 0 } }
         foreach ($c in 'selo', 'lembraAte') { if (-not $a.PSObject.Properties[$c]) { $a | Add-Member -NotePropertyName $c -NotePropertyValue '' } }
         [void]$script:Alertas.Add($a)
     }
@@ -504,12 +507,12 @@ function ConvertTo-DataCurta([string]$Data) {
 function New-Analise {
     param([string]$Codigo = '', [string]$Titulo, [string]$Explicacao, [string]$Veredito = 'atencao', [string]$Recomendacao = '',
           [string]$Pergunta = '', [string]$Chave = '', [string]$SeSim = '', [string]$SeNao = '', [string]$VereditoNao = 'atencao',
-          [string[]]$AcoesNao = @(), [string[]]$Acoes = @(), [int]$ItemWG = 0, [string]$Selo = '')
+          [string[]]$AcoesNao = @(), [string[]]$Acoes = @(), [int]$ItemWG = 0, [string]$Selo = '', [int]$Programa = 0, [int]$ArquivoProg = 0)
     # $Selo: por que dá para lembrar o "Fui eu" por 30 dias (ex.: 'assinado por Fulano'). Vazio = vale só para este aviso.
     $Explicacao = $Explicacao -replace '\.\.(\s|$)', '.$1'; $SeNao = $SeNao -replace '\.\.(\s|$)', '.$1'
     return [ordered]@{ codigo = $Codigo; titulo = $Titulo; explicacao = $Explicacao; veredito = $Veredito; recomendacao = $Recomendacao
                        pergunta = $Pergunta; chave = $Chave; seSim = $SeSim; seNao = $SeNao; vereditoNao = $VereditoNao
-                       acoesNao = @($AcoesNao); acoes = @($Acoes); itemWG = $ItemWG; selo = $Selo }
+                       acoesNao = @($AcoesNao); acoes = @($Acoes); itemWG = $ItemWG; selo = $Selo; programa = $Programa; arquivoProg = $ArquivoProg }
 }
 function Get-SeloMotivo([string]$Motivo) {
     # O WebGuardian escreve no motivo quem assinou o programa ("programa assinado (assinado:Fulano) ..."). O Vigia não
@@ -611,6 +614,22 @@ function Get-AnaliseAlerta([string]$Nivel, [string]$Msg, [datetime]$Quando) {
             -SeNao "Remova agora pelo menu de extensões do $nav. Depois troque as senhas importantes usando outro aparelho." -VereditoNao 'grave'
     }
     # ---------- Downloads ----------
+    # Contexto do programa (14/12/2026): o WebGuardian pergunta uma vez pelo pacote; depois só avisa arquivo com menos de 70%
+    # ("|" não pode existir em nome de arquivo do Windows: ninguém forja esse final pelo nome)
+    if ($Msg -match '^\[Download\] (.+?) - programa SEM assinatura[^|]*\| programa #(\d+)$') {
+        $nome = $Matches[1]
+        return New-Analise -Codigo 'P20' -Titulo "Programa sem assinatura: $nome" -Veredito 'perguntar' -Programa ([int]$Matches[2]) `
+            -Explicacao 'Nenhuma ameaça conhecida, mas o programa não tem assinatura digital: não dá para saber quem o fez. Pergunto uma vez só, pelo programa inteiro.' `
+            -Pergunta "Você baixou o programa '$nome' de propósito, de um site que conhece?" `
+            -SeSim 'Certo. Vale para o programa inteiro por 30 dias: confiro todos os arquivos dele pelo contexto e só aviso se algum ficar abaixo de 70% de confiança.' `
+            -SeNao "Não abra nada dele. Apague a pasta '$nome' e esvazie a Lixeira."
+    }
+    if ($Msg -match '^\[Download\] (.+?) - confianca de (\d+)% \(minimo \d+%\): ([^|]*) \| programa #(\d+) arquivo #(\d+)$') {
+        $arq = $Matches[1]
+        return New-Analise -Codigo 'P21' -Titulo "Arquivo com $($Matches[2])% de confiança: $arq" -Veredito 'perguntar' -Programa ([int]$Matches[4]) -ArquivoProg ([int]$Matches[5]) `
+            -Explicacao "Este arquivo de um programa baixado ficou abaixo do mínimo de 70%: $($Matches[3])." `
+            -Pergunta "Você reconhece o arquivo '$arq'?" -SeSim 'Ok. Aceito este arquivo enquanto ele não for trocado.' -SeNao 'Não abra. Apague o arquivo; se o programa parar de funcionar, baixe de novo do site oficial.'
+    }
     if ($Msg -match '(?i)AMEACA|encontrou \d+ ameaca|bloqueou ') {
         return New-Analise -Titulo 'Ameaça encontrada pelo antivírus' -Veredito 'grave' -Explicacao "O antivírus encontrou uma ameaça: $Msg" `
             -Recomendacao "Não abra o arquivo. $painel" -Acoes @('abrir-painel')
@@ -763,7 +782,7 @@ function Add-AlertaWG([datetime]$Quando, [string]$Nivel, [string]$Msg, [switch]$
         id = $script:ProxIdAlerta; quando = $Quando.ToString('yyyy-MM-dd HH:mm:ss'); nivel = $Nivel; msg = $Msg
         codigo = $a.codigo; titulo = $a.titulo; explicacao = $a.explicacao; veredito = $a.veredito; recomendacao = $a.recomendacao
         pergunta = $a.pergunta; chave = $a.chave; seSim = $a.seSim; seNao = $a.seNao; vereditoNao = $a.vereditoNao
-        acoesNao = @($a.acoesNao); acoes = @($a.acoes); itemWG = $a.itemWG; selo = "$($a.selo)"; lembraAte = ''; resposta = ''; respostaTexto = ''
+        acoesNao = @($a.acoesNao); acoes = @($a.acoes); itemWG = $a.itemWG; selo = "$($a.selo)"; programa = [int]$a.programa; arquivoProg = [int]$a.arquivoProg; legado = $false; lembraAte = ''; resposta = ''; respostaTexto = ''
     }
     $script:ProxIdAlerta++
     # Já respondido "Fui eu" há menos de 30 dias, com a mesma assinatura válida ou fonte confiável: não pergunta de novo.
@@ -819,6 +838,54 @@ function Show-ProximaPergunta($Extra = @()) {
     Add-Fala 'vigia' $txt @($Extra)
 }
 
+# ------------------------------ Contexto do programa (quem guarda e dá a nota é o WebGuardian) ------------------------------
+function Add-AprovacaoPrograma($Al, [string]$Resposta) {
+    # Passa a resposta ao WebGuardian. O arquivo fica na pasta do Vigia, que só Administradores alteram.
+    $nome = ''; if ("$($Al.msg)" -match '^\[Download\] (.+?)( \(.+\))? - ') { $nome = $Matches[1] }
+    $arq = Get-ArqVigia 'aprovacoes.json'
+    $l = @(@(Read-Json $arq) | Where-Object { $_ })
+    $l += [pscustomobject]@{ programa = [int]$Al.programa; arquivo = [int]$Al.arquivoProg; nome = $nome; resposta = $Resposta; quando = "$($Al.quando)" }
+    try { Save-Json $arq @($l) } catch { }
+}
+$script:ProgramasLidos = ''
+function Step-ProgramasWG {
+    # Perguntas que já estão respondidas pelo contexto: o programa foi aprovado e o arquivo passou dos 70%
+    $pend = @($script:Alertas | Where-Object { $_.pergunta -and -not $_.resposta -and -not [int]$_.arquivoProg -and ([int]$_.programa -or $_.legado) })
+    if (-not $pend.Count) { return }
+    $arq = Join-Path $PastaWG 'programas.json'
+    if (-not (Test-Path -LiteralPath $arq)) { return }
+    $marca = "$((Get-Item -LiteralPath $arq).LastWriteTimeUtc.Ticks)|$(@($pend | ForEach-Object { $_.id }) -join ',')"
+    if ($marca -eq $script:ProgramasLidos) { return }
+    $script:ProgramasLidos = $marca
+    $lidos = Read-Json $arq
+    foreach ($p in @($lidos | Where-Object { $_ -and $_.estado -eq 'aprovado' })) {
+        $notas = @{}
+        foreach ($a in @($p.arquivos | Where-Object { $_ })) {
+            $n = [IO.Path]::GetFileName("$($a.caminho)"); $ok = ([int]$a.pct -ge 70 -or ([int]$a.pct -gt 0 -and "$($a.aceito)" -and "$($a.aceito)" -eq "$($a.sha)"))
+            if (-not $notas.ContainsKey($n)) { $notas[$n] = $ok } elseif (-not $ok) { $notas[$n] = $false }   # mesmo nome em várias pastas: todos precisam passar
+        }
+        $desde = Get-Date; try { $desde = [datetime]::ParseExact("$($p.desde)", 'yyyy-MM-dd HH:mm:ss', $null) } catch { }
+        $qtd = 0
+        foreach ($al in $pend) {
+            if ($al.resposta) { continue }
+            $serve = ([int]$al.programa -and [int]$al.programa -eq [int]$p.id)
+            if (-not $serve -and $al.legado -and "$($al.msg)" -match '^\[Download\] (.+?)( \(.+\))? - ' -and $notas[$Matches[1]]) {
+                try { $serve = ([Math]::Abs(([datetime]::ParseExact("$($al.quando)", 'yyyy-MM-dd HH:mm:ss', $null) - $desde).TotalHours) -le 24) } catch { }
+            }
+            if (-not $serve) { continue }
+            $al.resposta = 'sim'; $al.veredito = 'inofensivo'; $al.respostaTexto = "Respondido pelo contexto: faz parte de '$($p.nome)', que você aprovou."
+            if ($script:PerguntaAtual -eq $al.id) { $script:PerguntaAtual = 0 }
+            $qtd++
+        }
+        if ($qtd) {
+            Add-EventoCofre 'INFO' "$qtd pergunta(s) respondida(s) pelo contexto do programa aprovado: $($p.nome)"
+            Add-Fala 'vigia' "Você aprovou '$($p.nome)'. Com isso, $qtd pergunta(s) sobre arquivos dele já ficaram respondidas."
+            Save-AlertasVigia; Show-ProximaPergunta
+            if ($script:UI) { try { Update-ListaAlertas } catch { } }
+        }
+    }
+}
+
 function Set-RespostaAlerta([int]$Id, [string]$Resposta) {
     $al = @($script:Alertas | Where-Object { $_.id -eq $Id }) | Select-Object -First 1
     if (-not $al) { return @{ Texto = 'Não achei esse alerta.'; Botoes = @() } }
@@ -831,6 +898,8 @@ function Set-RespostaAlerta([int]$Id, [string]$Resposta) {
             if ($ate) {
                 $al.lembraAte = $ate.ToString('yyyy-MM-dd HH:mm')
                 $al.respostaTexto = "$($al.respostaTexto) Guardei a resposta por $DiasMemoria dias (até $($ate.ToString('dd/MM/yyyy'))), porque o programa está $($al.selo)." -replace '\.\. ', '. '
+            } elseif ($al.legado) {
+                $al.respostaTexto = "$($al.respostaTexto) Se o arquivo for de um programa que você baixou, a resposta vale para o programa inteiro: os outros arquivos dele só são avisados abaixo de 70% de confiança."
             } elseif ($al.chave) {
                 # Pode se repetir (mesmo nome, mesmo dispositivo...), mas sem assinatura válida nem fonte confiável
                 $al.respostaTexto = "$($al.respostaTexto) Vale só para este aviso: sem assinatura digital válida nem fonte confiável, se acontecer de novo eu peço a sua avaliação outra vez." -replace '\.\. ', '. '
@@ -847,6 +916,7 @@ function Set-RespostaAlerta([int]$Id, [string]$Resposta) {
             $botoes = @($al.acoesNao | ForEach-Object { New-BotaoAcao $_ })
         }
     }
+    if ([int]$al.programa -or ($al.legado -and $Resposta -eq 'sim')) { Add-AprovacaoPrograma $al $Resposta }
     Add-EventoCofre 'INFO' "Sua resposta ($Resposta) para: $($al.titulo)"
     Save-AlertasVigia
     if ($script:PerguntaAtual -eq $Id) { $script:PerguntaAtual = 0 }
@@ -887,6 +957,7 @@ function Read-LinhasNovasWG {
 
 function Step-RegistroWG {
     try { Step-RespostasPainel } catch { }   # respostas dadas no painel do WebGuardian
+    try { Step-ProgramasWG } catch { }       # perguntas já respondidas pelo programa aprovado
     foreach ($l in @(Read-LinhasNovasWG)) {
         # Começo de uma verificação do WebGuardian: a diária do Vigia espera (os dois não pesam no PC ao mesmo tempo)
         if ($l.linha -match '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \[INFO\] Verificacao propria (rapida|completa) iniciada') {

@@ -60,7 +60,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$VersaoGuardiao = '2.2.0'   # 2.2.0: verificação própria com a base do antivírus (AMSI), compactados (zip; rar/7z/cab e senha pelo WinRAR), tipo pelo conteúdo, grandes no começo e no fim; agente roda e confere verificações; confirmações no Windows para reiniciar/limpar e pausa contra pedidos em série · 2.1.1: ícone flutuante do agente no painel · 2.1.0: agente do painel (local, por regras, sem internet) com conversa que entende o contexto; sem janela preta ao ligar (B1); teclado pelo modelo (B2); caminhos de driver (B3)
+$VersaoGuardiao = '2.3.0'   # 2.3.0: contexto do programa (um "Fui eu" vale para o pacote inteiro; só avisa arquivo com menos de 70% de confiança); 2.2.0: verificação própria com a base do antivírus (AMSI), compactados (zip; rar/7z/cab e senha pelo WinRAR), tipo pelo conteúdo, grandes no começo e no fim; agente roda e confere verificações; confirmações no Windows para reiniciar/limpar e pausa contra pedidos em série · 2.1.1: ícone flutuante do agente no painel · 2.1.0: agente do painel (local, por regras, sem internet) com conversa que entende o contexto; sem janela preta ao ligar (B1); teclado pelo modelo (B2); caminhos de driver (B3)
                             # 2.0.0: painel novo; confirmação do Windows para ações sensíveis; atualização conferida pela cópia
                             #        instalada; proxy/hosts/DNS/RDP/firewall; extensões; USB; aviso de versão; relatório; confiáveis
                             # 1.9.1: detecção de conexões: portas dos fundos, tentativas de conexão, número de processo
@@ -516,6 +516,322 @@ function Test-Confiavel([string]$Caminho) {
     try { return ((Get-FileHash -LiteralPath $Caminho -Algorithm SHA256).Hash -eq $e[0].sha256) } catch { return $false }
 }
 
+# ================= CONTEXTO DO PROGRAMA: um "Fui eu" vale para o pacote inteiro =================
+# Pedido do Luiz (14/12/2026): um programa baixado traz dezenas de arquivos (DLLs, traduções...). Em vez de uma
+# pergunta por arquivo, o WebGuardian reconhece a pasta do programa, pergunta UMA vez e, depois do "Fui eu", dá uma
+# nota de confiança (0 a 100%) a cada arquivo dele: só avisa os que ficam abaixo de $MinConfianca e isola os abaixo
+# de $LimiteIsolar. A aprovação vale $DiasConfianca dias e cada arquivo é preso ao SHA-256: se for trocado, ganha nota nova.
+# Nunca vale contra ameaça do antivírus, regra de golpe grave ou comando com padrão de ataque.
+$ArqProgramas = Join-Path $Pasta 'programas.json'
+$MinConfianca = 70; $LimiteIsolar = 40; $MaxArquivosPrograma = 3000; $MaxAvisosPrograma = 5
+$ExtCompactados = @('.zip', '.rar', '.7z', '.cab', '.tar', '.gz', '.tgz')
+$ExtScript = @('.js', '.jse', '.vbs', '.vbe', '.wsf', '.wsh', '.hta', '.bat', '.cmd', '.ps1', '.reg')
+$NomesDoWindows = @('svchost.exe', 'explorer.exe', 'lsass.exe', 'services.exe', 'csrss.exe', 'winlogon.exe', 'smss.exe', 'wininit.exe',
+                    'spoolsv.exe', 'taskhostw.exe', 'dllhost.exe', 'conhost.exe', 'rundll32.exe', 'ctfmon.exe', 'runtimebroker.exe', 'sihost.exe')
+$script:Programas = $null; $script:IdxProgramas = @{}; $script:FilaPrograma = New-Object System.Collections.Queue
+$script:ProgramasMudou = $false; $script:ProxSalvarProgramas = [datetime]::MinValue
+$script:ProxFilaPrograma = [datetime]::MinValue; $script:ProxValidadeProgramas = [datetime]::MinValue
+
+function Get-Programas {
+    if ($null -ne $script:Programas) { return @($script:Programas.ToArray()) }
+    $script:Programas = New-Object System.Collections.ArrayList; $script:IdxProgramas = @{}
+    $l = $null
+    if (Test-Path -LiteralPath $ArqProgramas) { try { $l = [IO.File]::ReadAllText($ArqProgramas, [Text.Encoding]::UTF8).TrimStart([char]0xFEFF) | ConvertFrom-Json } catch { $l = $null } }
+    foreach ($p in @($l | Where-Object { $_ })) {
+        $arqs = New-Object System.Collections.ArrayList
+        foreach ($a in @($p.arquivos | Where-Object { $_ })) { [void]$arqs.Add($a); $script:IdxProgramas["$($p.id)|$("$($a.caminho)".ToLowerInvariant())"] = $a }
+        $p.arquivos = $arqs
+        [void]$script:Programas.Add($p)
+        if ($p.estado -eq 'aprovado' -and -not $p.conferido) { Add-InventarioPrograma $p }   # o monitor reiniciou no meio da conferência
+    }
+    return @($script:Programas.ToArray())
+}
+function Save-Programas {
+    [void](Get-Programas)
+    [IO.File]::WriteAllText($ArqProgramas, (ConvertTo-Json -InputObject @($script:Programas.ToArray()) -Depth 5), (New-Object Text.UTF8Encoding $false))
+    $script:ProgramasMudou = $false; $script:ProxSalvarProgramas = (Get-Date).AddSeconds(5)
+}
+
+function Test-PastaDeDownloads([string]$Dir, [string]$Filho) {
+    # A pasta guarda compactados baixados (o .zip do próprio $Filho, ou qualquer um vindo da internet)? Então ela é
+    # uma pasta SUA com vários downloads, não a pasta de um programa só.
+    foreach ($z in @(Get-ChildItem -LiteralPath $Dir -File -ErrorAction SilentlyContinue | Where-Object { $ExtCompactados -contains $_.Extension.ToLower() } | Select-Object -First 50)) {
+        if ($Filho -and $z.BaseName -eq $Filho) { return $true }
+        $m = Get-MarcaDownload $z.FullName
+        if ($m -and $m.Origem) { return $true }
+    }
+    return $false
+}
+function Get-RaizPrograma([string]$Arq, [datetime]$Ref = (Get-Date)) {
+    # A pasta do programa a que o arquivo pertence, ou '' (arquivo solto, pasta antiga ou pasta com vários downloads).
+    # Sobe enquanto a pasta de cima nasceu junto; nunca chega a Downloads/Área de Trabalho/Documentos.
+    $dir = ''; try { $dir = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Arq)) } catch { return '' }
+    $bases = @(Get-PastasVigiadas | ForEach-Object { "$($_.Pasta)".TrimEnd('\') } | Where-Object { $_ })
+    if (-not $dir -or $bases -contains $dir) { return '' }
+    if (-not @($bases | Where-Object { $dir.StartsWith("$_\", [StringComparison]::OrdinalIgnoreCase) }).Count) { return '' }
+    if (Test-PastaDeDownloads $dir '') { return '' }
+    while ($true) {
+        $pai = [IO.Path]::GetDirectoryName($dir)
+        if (-not $pai -or $bases -contains $pai) { break }
+        if (Test-PastaDeDownloads $pai ([IO.Path]::GetFileName($dir))) { break }
+        try { if ([IO.Directory]::GetCreationTime($pai) -lt [IO.Directory]::GetCreationTime($dir).AddMinutes(-2)) { break } } catch { break }
+        $dir = $pai
+    }
+    # Programa recém-baixado = pasta nova. Numa pasta antiga sua, cada arquivo é avaliado sozinho.
+    if ([IO.Directory]::GetCreationTime($dir) -lt $Ref.AddHours(-24)) { return '' }
+    return $dir
+}
+function Find-Programa([string]$Arq) {
+    if (-not $Arq) { return $null }
+    $c = ''; try { $c = [IO.Path]::GetFullPath($Arq) } catch { return $null }
+    return (Get-Programas | Where-Object { $c.StartsWith("$($_.raiz)\", [StringComparison]::OrdinalIgnoreCase) } | Sort-Object { "$($_.raiz)".Length } -Descending | Select-Object -First 1)
+}
+function New-Programa([string]$Raiz, [string]$Origem) {
+    $todos = @(Get-Programas)
+    $id = [int]((Get-Date) - [datetime]'2026-01-01').TotalSeconds   # nunca repete: uma pergunta antiga do Vigia não pode valer para outro programa
+    if ($todos.Count) { $id = [Math]::Max($id, [int]($todos | Measure-Object id -Maximum).Maximum + 1) }
+    $p = [pscustomobject]@{ id = $id; nome = [IO.Path]::GetFileName($Raiz); raiz = $Raiz; origem = $Origem; estado = 'perguntando'; avisado = $false
+                            criado = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'); desde = ''; ate = ''; conferido = $false; baixos = 0; arquivos = (New-Object System.Collections.ArrayList) }
+    [void]$script:Programas.Add($p); $script:ProgramasMudou = $true
+    return $p
+}
+function Test-ProgramaValido($P) {
+    if (-not $P -or "$($P.estado)" -ne 'aprovado') { return $false }
+    try { return ([datetime]::ParseExact("$($P.ate)", 'yyyy-MM-dd HH:mm:ss', $null) -gt (Get-Date)) } catch { return $false }
+}
+
+# ---------------- A nota de confiança de um arquivo ----------------
+function Get-VereditoAntivirus([string]$Arq) {
+    # 'limpo', 'ameaca', 'bloqueado', 'sumiu' ou 'indisponivel'. Confere com a base do antivírus ativo (AMSI).
+    if (-not (Test-AmsiDefender) -and -not (Test-AmsiOutroAntivirus)) { return 'indisponivel' }
+    try {
+        $r = ''
+        if (([IO.FileInfo]$Arq).Length -gt 64MB) { $r = [Guardiao.Varredor]::VerificarPartes($Arq, 64, 16) } else { $r = [Guardiao.Varredor]::Verificar($Arq, 64) }
+        if ($r -in 'limpo', 'ameaca', 'bloqueado', 'sumiu') { return $r }
+    } catch { }
+    return 'indisponivel'
+}
+function Get-ConfiancaArquivo([string]$Arq, [string]$Av, $Regra, [bool]$Tardio) {
+    # Começa em 45 e soma ou tira pontos pelo que dá para conferir neste PC, sem internet
+    $mot = @(); $n = [IO.Path]::GetFileName($Arq); $ext = [IO.Path]::GetExtension($Arq).ToLower()
+    if ($Av -in 'ameaca', 'bloqueado') { return @{ pct = 0; motivos = @('o antivirus apontou virus neste arquivo') } }
+    if ($Regra -and $Regra.Nivel -eq 'isolar') { return @{ pct = 0; motivos = @("$($Regra.Motivo)") } }
+    $script:CacheEditor.Remove($Arq)
+    $ed = Get-Editor $Arq
+    if (($ed -eq 'microsoft' -or $ed -like 'assinado:*') -and $Av -eq 'limpo') { return @{ pct = 97; motivos = @('assinatura digital valida') } }
+    $pct = 45 + 25                                                     # faz parte do pacote que você baixou
+    if ($Av -eq 'limpo') { $pct += 20 } else { $mot += 'o antivirus nao conseguiu conferir' }
+    if ($ed -eq 'sem-assinatura') {
+        $st = ''; try { $st = "$((Get-AuthenticodeSignature -LiteralPath $Arq).Status)" } catch { }
+        if ($st -eq 'HashMismatch') { $pct -= 55; $mot += 'a assinatura digital nao confere: o arquivo foi alterado depois de assinado' }
+    }
+    if ($NomesDoWindows -contains $n.ToLower()) { $pct -= 55; $mot += "usa o nome de um programa do Windows ($n)" }
+    if ($ext -in '.js', '.jse') { $pct -= 15; $mot += "script ($ext)" }
+    elseif ($ext -in '.bat', '.cmd', '.ps1') { $pct -= 10; $mot += "script ($ext)" }
+    elseif ($Regra) { $pct -= 30; $mot += "$($Regra.Motivo)" }        # .vbs, .hta, .lnk, .reg, imagem de disco, zip com senha...
+    if ($ExtScript -contains $ext) {
+        try {
+            if (([IO.FileInfo]$Arq).Length -lt 2MB -and [IO.File]::ReadAllText($Arq) -match $PadraoAtaque) { $pct -= 30; $mot += 'o script tem comandos comuns em ataques (baixar e executar, codigo escondido)' }
+        } catch { }
+    }
+    if ($Tardio) { $pct -= 25; $mot += 'apareceu ou mudou depois que voce aprovou o programa' }
+    return @{ pct = [int][Math]::Max(0, [Math]::Min(97, $pct)); motivos = @($mot) }
+}
+function Test-ArquivoPassa($E) { return [bool]($E -and ([int]$E.pct -ge $MinConfianca -or ([int]$E.pct -gt 0 -and "$($E.aceito)" -and "$($E.aceito)" -eq "$($E.sha)"))) }   # 0% = virus ou golpe grave: nem aceitando
+
+function Add-ArquivoPrograma($P, [string]$Arq, [string]$Av, $Regra) {
+    # Dá a nota ao arquivo e guarda junto com o SHA-256. $null = não deu para ler, ou o antivírus não respondeu.
+    $Arq = [IO.Path]::GetFullPath($Arq)
+    $sha = ''; try { $sha = (Get-FileHash -LiteralPath $Arq -Algorithm SHA256 -ErrorAction Stop).Hash } catch { return $null }
+    $k = "$($P.id)|$($Arq.ToLowerInvariant())"; $ant = $script:IdxProgramas[$k]
+    if ($ant -and $ant.sha -eq $sha -and $Av -notin 'ameaca', 'bloqueado') { return $ant }   # o mesmo arquivo: a nota continua
+    if (-not $Av) { $Av = Get-VereditoAntivirus $Arq }
+    if ($Av -notin 'limpo', 'ameaca', 'bloqueado') { return $null }
+    if (-not $Regra) { $Regra = Get-RegraGolpe $Arq ([IO.Path]::GetFileName($Arq)) }
+    $tardio = $false
+    if ($P.estado -eq 'aprovado' -and $P.conferido) { try { $tardio = ([datetime]::ParseExact("$($P.desde)", 'yyyy-MM-dd HH:mm:ss', $null).AddHours(24) -lt (Get-Date)) } catch { $tardio = $true } }
+    $c = Get-ConfiancaArquivo $Arq $Av $Regra $tardio
+    if ($ant) { $ant.sha = $sha; $ant.pct = $c.pct; $ant.motivos = @($c.motivos); $ant.avisado = $false }
+    else {
+        $n = 1; if ($P.arquivos.Count) { $n = [int]$P.arquivos[$P.arquivos.Count - 1].n + 1 }
+        $ant = [pscustomobject]@{ n = $n; caminho = $Arq; sha = $sha; pct = $c.pct; motivos = @($c.motivos); aceito = ''; avisado = $false }
+        [void]$P.arquivos.Add($ant); $script:IdxProgramas[$k] = $ant
+    }
+    $script:ProgramasMudou = $true
+    return $ant
+}
+function Invoke-ArquivoBaixo($P, $E) {
+    # Arquivo abaixo da confiança mínima: avisa (uma vez); muito abaixo, vai para a quarentena. Devolve o resultado para a lista.
+    $nm = [IO.Path]::GetFileName("$($E.caminho)"); $mot = "confianca de $($E.pct)% (minimo $MinConfianca%): $(@($E.motivos) -join '; ')"
+    if ($E.avisado) { return 'suspeito' }
+    $E.avisado = $true; $P.baixos = [int]$P.baixos + 1; $script:ProgramasMudou = $true
+    if ([int]$E.pct -lt $LimiteIsolar) {
+        if (Lock-ArquivoBaixado "$($E.caminho)" "Arquivo do programa $($P.nome) com $mot") { return 'isolado' }
+        return 'suspeito'
+    }
+    if ([int]$P.baixos -gt $MaxAvisosPrograma) { Write-Log 'INFO' "Mais um arquivo de $($P.nome) com ${mot}: $($E.caminho)"; return 'suspeito' }
+    Write-Log 'ALERTA' "[Download] $nm - $mot | programa #$($P.id) arquivo #$($E.n)"
+    Show-Alerta 'WebGuardian: arquivo suspeito no programa' "$nm, de $($P.nome)`nConfiança de $($E.pct)%: $(@($E.motivos) -join '; ')"
+    return 'suspeito'
+}
+function Send-PerguntaPrograma($P) {
+    $P.avisado = $true; $script:ProgramasMudou = $true
+    Write-Log 'ALERTA' "[Download] $($P.nome) - programa SEM assinatura digital (o antivirus nao achou virus) | programa #$($P.id)"
+    Show-Alerta 'WebGuardian: programa sem assinatura' "$($P.nome)`nFoi você que baixou? Responda uma vez no painel: vale para o programa inteiro."
+}
+
+# ---------------- Aprovar, conferir o pacote inteiro, recusar, esquecer ----------------
+function Add-InventarioPrograma($P) {
+    # Põe na fila todos os arquivos do programa que podem rodar (sem seguir atalhos de pasta)
+    $pilha = New-Object System.Collections.Stack; $pilha.Push("$($P.raiz)"); $n = 0
+    while ($pilha.Count -and $n -lt $MaxArquivosPrograma) {
+        $dir = $pilha.Pop()
+        foreach ($i in @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue)) {
+            if (([int64]$i.Attributes -band 0x441400) -ne 0) { continue }   # atalho de pasta ou arquivo só na nuvem
+            if ($i.PSIsContainer) { $pilha.Push($i.FullName); continue }
+            $x = $i.Extension.ToLower()
+            if (($ExtExecutaveis -contains $x) -or ($ExtGolpe -contains $x) -or ($ExtIsolarSempre -contains $x)) { $script:FilaPrograma.Enqueue(@{ Id = [int]$P.id; Arq = $i.FullName }); $n++ }
+        }
+    }
+    $script:FilaPrograma.Enqueue(@{ Id = [int]$P.id; Arq = '' })   # fim deste programa
+}
+function Approve-Programa($P, [string]$Motivo) {
+    $agora = Get-Date
+    $P.estado = 'aprovado'; $P.avisado = $true; $P.conferido = $false; $P.baixos = 0
+    $P.desde = $agora.ToString('yyyy-MM-dd HH:mm:ss'); $P.ate = $agora.AddDays($DiasConfianca).ToString('yyyy-MM-dd HH:mm:ss')
+    Add-InventarioPrograma $P
+    Save-Programas; $script:CacheAssinatura = @{}
+    Write-Log 'INFO' "Programa aprovado por voce: $($P.nome) ($Motivo). Vale para a pasta $($P.raiz) ate $($agora.AddDays($DiasConfianca).ToString('dd/MM/yyyy')); so aviso arquivo com menos de $MinConfianca% de confianca."
+}
+function Approve-ProgramaDoArquivo([string]$Arq, [string]$Motivo, [datetime]$Ref = (Get-Date)) {
+    # Aprova o programa a que este arquivo pertence. Devolve o programa, ou $null se o arquivo é solto.
+    $p = Find-Programa $Arq
+    if (-not $p) { $raiz = Get-RaizPrograma $Arq $Ref; if (-not $raiz) { return $null }; $p = New-Programa $raiz '' }
+    if (-not (Test-ProgramaValido $p)) { Approve-Programa $p $Motivo }
+    return $p
+}
+function Set-ArquivoAceito([string]$Arq) {
+    # Você disse que ESTE arquivo (mesmo SHA-256) está certo, mesmo com a nota baixa
+    $p = Find-Programa $Arq; if (-not $p) { return $false }
+    $e = $script:IdxProgramas["$($p.id)|$([IO.Path]::GetFullPath($Arq).ToLowerInvariant())"]; if (-not $e) { return $false }
+    $e.aceito = "$($e.sha)"; Save-Programas; $script:CacheAssinatura = @{}
+    Write-Log 'INFO' "Arquivo aceito por voce no programa $($p.nome): $Arq ($($e.pct)% de confianca)"
+    return $true
+}
+function Remove-Programa([int]$Id) {
+    $p = Get-Programas | Where-Object { [int]$_.id -eq $Id } | Select-Object -First 1
+    if (-not $p) { return 'Programa nao encontrado na lista.' }
+    foreach ($e in @($p.arquivos)) { $script:IdxProgramas.Remove("$Id|$("$($e.caminho)".ToLowerInvariant())") }
+    $script:Programas.Remove($p); Save-Programas; $script:CacheAssinatura = @{}
+    Write-Log 'INFO' "Programa tirado da lista de aprovados: $($p.nome)"
+    return "Tirado da lista: $($p.nome). Os arquivos dele voltam a ser avaliados um a um."
+}
+function Test-ProgramaAprovado([string]$Arq) {
+    # O arquivo faz parte de um programa que você aprovou E tem confiança suficiente (confere o SHA-256)?
+    $p = Find-Programa $Arq
+    if (-not (Test-ProgramaValido $p)) { return $false }
+    if (-not (Test-Path -LiteralPath $Arq -PathType Leaf -ErrorAction SilentlyContinue)) { return $false }
+    $e = Add-ArquivoPrograma $p $Arq '' $null
+    if (-not $e) { return $false }
+    if (Test-ArquivoPassa $e) { return $true }
+    [void](Invoke-ArquivoBaixo $p $e)
+    return $false
+}
+
+function Resolve-DownloadNoPrograma([string]$Arq, [string]$Origem, [string]$Av, $Regra) {
+    # Chamado quando um download seria avisado. Devolve $null (arquivo solto: avisa como sempre) ou @{ res; det }
+    $p = Find-Programa $Arq
+    if (-not $p) { $raiz = Get-RaizPrograma $Arq; if (-not $raiz) { return $null }; $p = New-Programa $raiz $Origem }
+    $e = Add-ArquivoPrograma $p $Arq $Av $Regra
+    if (-not $e) { return $null }
+    $nm = [IO.Path]::GetFileName($Arq)
+    if (-not (Test-ArquivoPassa $e)) { $r = Invoke-ArquivoBaixo $p $e; return @{ res = $r; det = "Parte de $($p.nome), com só $($e.pct)% de confiança: $(@($e.motivos) -join '; ')" } }
+    if (Test-ProgramaValido $p) {
+        Write-Log 'INFO' "Download aceito pelo contexto: $nm faz parte de $($p.nome), aprovado por voce ($($e.pct)% de confianca)"
+        return @{ res = 'limpo'; det = "Parte de $($p.nome), que você aprovou: $($e.pct)% de confiança" }
+    }
+    if ($p.estado -eq 'recusado') {
+        Write-Log 'INFO' "Download $nm e do programa $($p.nome), que voce NAO reconheceu: nao abra"
+        return @{ res = 'sem-assinatura'; det = "Parte de $($p.nome), que você não reconheceu: não abra e apague a pasta" }
+    }
+    if (-not $p.avisado) { Send-PerguntaPrograma $p }
+    else { Write-Log 'INFO' "Download $nm faz parte de $($p.nome) ($($e.pct)% de confianca): esperando a sua resposta sobre o programa" }
+    return @{ res = 'sem-assinatura'; det = "Parte de $($p.nome), sem assinatura digital: esperando a sua resposta sobre o programa" }
+}
+
+function Read-AprovacoesVigia {
+    # Respostas dadas ao Vigia sobre programas. O arquivo fica na pasta dele, que só Administradores alteram.
+    $arq = Join-Path $PastaVigiaIns 'aprovacoes.json'
+    if (-not (Test-Path -LiteralPath $arq)) { return }
+    $l = @(Read-JsonVigia 'aprovacoes.json') | Where-Object { $_ }
+    Remove-Item -LiteralPath $arq -Force -ErrorAction SilentlyContinue
+    foreach ($r in @($l)) {
+        $sim = ("$($r.resposta)" -eq 'sim'); $idP = 0; $idA = 0
+        [void][int]::TryParse("$($r.programa)", [ref]$idP); [void][int]::TryParse("$($r.arquivo)", [ref]$idA)
+        if (-not $idP) {
+            # Pergunta feita antes desta versão (só tem o nome do arquivo): acha o caminho na lista de downloads
+            if (-not $sim -or -not "$($r.nome)") { continue }
+            $d = @($script:DownloadsRecentes | Where-Object { "$($_.nome)" -eq "$($r.nome)" -and (Test-Path -LiteralPath "$($_.caminho)" -PathType Leaf) }) | Select-Object -First 1
+            if (-not $d) { continue }
+            $ref = Get-Date; try { $ref = [datetime]::ParseExact("$($d.quando)", 'yyyy-MM-dd HH:mm:ss', $null) } catch { }
+            [void](Approve-ProgramaDoArquivo "$($d.caminho)" 'Fui eu, no Vigia' $ref)
+            continue
+        }
+        $p = Get-Programas | Where-Object { [int]$_.id -eq $idP } | Select-Object -First 1
+        if (-not $p) { continue }
+        if ($idA) {
+            $e = @($p.arquivos | Where-Object { [int]$_.n -eq $idA }) | Select-Object -First 1
+            if ($e -and $sim) { [void](Set-ArquivoAceito "$($e.caminho)") }
+        } elseif ($sim) { Approve-Programa $p 'Fui eu, no Vigia' }
+        else {
+            $p.estado = 'recusado'; Save-Programas; $script:CacheAssinatura = @{}
+            Write-Log 'INFO' "Programa NAO reconhecido por voce: $($p.nome). Nao abra e apague a pasta $($p.raiz)."
+        }
+    }
+}
+function Step-Programas {
+    # Chamado a cada segundo pelo monitor: respostas do Vigia e um pedaço da conferência (no máximo ~0,3 s por vez)
+    Read-AprovacoesVigia
+    [void](Get-Programas)
+    $agora = Get-Date
+    if ($agora -ge $script:ProxValidadeProgramas) {
+        $script:ProxValidadeProgramas = $agora.AddHours(1)
+        foreach ($p in Get-Programas) {
+            if (-not (Test-Path -LiteralPath "$($p.raiz)")) { [void](Remove-Programa ([int]$p.id)); continue }
+            # Passou dos 30 dias: a aprovação deixa de valer e o WebGuardian pergunta de novo, uma vez
+            if ($p.estado -eq 'aprovado' -and -not (Test-ProgramaValido $p)) { $p.estado = 'perguntando'; $script:CacheAssinatura = @{}; Send-PerguntaPrograma $p }
+        }
+    }
+    if ($script:FilaPrograma.Count -and $agora -ge $script:ProxFilaPrograma) {
+        $rel = [Diagnostics.Stopwatch]::StartNew()
+        while ($script:FilaPrograma.Count -and $rel.ElapsedMilliseconds -lt 300) {
+            $f = $script:FilaPrograma.Peek()
+            $p = Get-Programas | Where-Object { [int]$_.id -eq $f.Id } | Select-Object -First 1
+            if ($p -and $p.estado -eq 'aprovado') {
+                if ($f.Arq) {
+                    $e = Add-ArquivoPrograma $p $f.Arq '' $null
+                    if (-not $e -and (Test-Path -LiteralPath $f.Arq) -and (Get-VereditoAntivirus $f.Arq) -eq 'indisponivel' -and [int]$f.Vezes -lt 5) {
+                        $f.Vezes = [int]$f.Vezes + 1; $script:ProxFilaPrograma = $agora.AddSeconds(60); break   # antivírus ocupado ou desligado: tenta daqui a pouco
+                    }
+                    if ($e -and -not (Test-ArquivoPassa $e)) { [void](Invoke-ArquivoBaixo $p $e) }
+                } else {
+                    $p.conferido = $true; $ruins = @($p.arquivos | Where-Object { -not (Test-ArquivoPassa $_) }).Count
+                    Write-Log 'INFO' "Programa $($p.nome) conferido: $($p.arquivos.Count) arquivos, $ruins com menos de $MinConfianca% de confianca"
+                    Save-Programas
+                }
+            }
+            [void]$script:FilaPrograma.Dequeue()
+        }
+    }
+    if ($script:ProgramasMudou -and $agora -ge $script:ProxSalvarProgramas) { Save-Programas }
+}
+function Get-ProgramasPainel {
+    return @(Get-Programas | Sort-Object { [int]$_.id } -Descending | ForEach-Object {
+        $ruins = @($_.arquivos | Where-Object { -not (Test-ArquivoPassa $_) })
+        @{ id = [int]$_.id; nome = "$($_.nome)"; raiz = "$($_.raiz)"; estado = "$($_.estado)"; ate = "$($_.ate)"; conferido = [bool]$_.conferido; total = $_.arquivos.Count
+           baixos = @($ruins | Select-Object -First 5 | ForEach-Object { @{ nome = [IO.Path]::GetFileName("$($_.caminho)"); pct = [int]$_.pct } }); nbaixos = $ruins.Count } })
+}
+
 function Get-ChaveArquivo([string]$Caminho) {
     # caminho + data + tamanho: identifica ESTE arquivo (outro arquivo no mesmo lugar = outra chave)
     try { $fi = [IO.FileInfo]$Caminho; if ($fi.Exists) { return "$Caminho|$($fi.LastWriteTimeUtc.Ticks)|$($fi.Length)" } } catch { }
@@ -536,6 +852,7 @@ function Test-Suspeito([string]$Caminho) {
     $res = ($emPasta -and -not $assinado)
     if ($res -and (Test-Confiavel $Caminho)) { $res = $false }   # você liberou ESTE arquivo antes (mesmo SHA-256)
     if ($res -and (Test-Excecao $Caminho)) { $res = $false }     # está na sua lista de exceções (mesmo SHA-256)
+    if ($res -and (Test-ProgramaAprovado $Caminho)) { $res = $false }   # faz parte de um programa que você aprovou, com 70% ou mais
     $script:CacheAssinatura[$chave] = $res
     return $res
 }
@@ -945,6 +1262,11 @@ function Step-Downloads {
         # foi criado (nesse caso a verificação manual pode responder "nada encontrado" porque o Defender já está cuidando dele)
         $desdeCriacao = $s.Inicio; if ($s.Criado -and $s.Criado -lt $s.Inicio) { $desdeCriacao = $s.Criado }
         $ameaca = (-not $av) -and (($codigo -eq 2) -or (Test-DetectadoPeloDefender $s.Arquivo $desdeCriacao))
+        $ctxProg = $null
+        if (-not $ameaca -and $existe -and $codigo -eq 0 -and ($s.Regra -or (($ExtExecutaveis -contains $ext) -and (Get-Editor $s.Arquivo) -eq 'sem-assinatura'))) {
+            $avProg = 'limpo'; if ($av) { $avProg = $estadoAv }
+            try { $ctxProg = Resolve-DownloadNoPrograma $s.Arquivo $s.Origem $avProg $s.Regra } catch { Write-Log 'INFO' "Erro no contexto do programa: $_" }
+        }
         if ($ameaca) {
             $res = 'ameaca'; $det = 'O Defender encontrou uma ameaca e bloqueou o arquivo'
             Write-Log 'CRITICO' "Download com AMEACA bloqueado pelo Defender: $($s.Nome)$deOnde"
@@ -958,6 +1280,8 @@ function Step-Downloads {
             $res = 'erro'; $det = "Nao foi possivel verificar com o Defender (codigo $codigo). Abra com cuidado ou rode uma verificacao manual."
             Write-Log 'ALERTA' "[Download] $($s.Nome)$deOnde - NAO verificado pelo Defender (codigo $codigo)"
             Show-Alerta 'WebGuardian: download nao verificado' "$($s.Nome)$deOnde`nO Defender não conseguiu verificar este arquivo."
+        } elseif ($ctxProg) {
+            $res = $ctxProg.res; $det = $ctxProg.det   # parte de um programa: uma pergunta só, e a nota de confiança decide o resto
         } elseif ($s.Regra) {
             $res = 'suspeito'; $det = "$($s.Regra.Motivo). O Defender não achou ameaça conhecida."
             if ($av) { $det = "$($s.Regra.Motivo). O $av não bloqueou." }
@@ -1837,6 +2161,8 @@ function Invoke-AcaoItem([string]$Acao, [string]$Id) {
                               # (na lista de exceções: já vale para sempre enquanto for o mesmo arquivo)
                               $exeConf = Get-ExeDoItem $i
                               if ($exeConf -and (Test-Excecao $exeConf)) { $r += '; programa na sua lista de excecoes' }
+                              elseif ($exeConf -and -not (Get-SeloConfianca $exeConf) -and ($pgLib = Approve-ProgramaDoArquivo "$exeConf" "Liberado por voce (#$($i.Id) $($i.Tipo))")) { $r += "; o programa $($pgLib.nome) ficou aprovado por $DiasConfianca dias"; $eLib = Add-ArquivoPrograma $pgLib "$exeConf" '' $null; if ($eLib -and -not (Test-ArquivoPassa $eLib)) { [void](Set-ArquivoAceito "$exeConf") } }
+                              elseif ("$($i.Tipo)" -eq 'Arquivo') { try { if (Set-ArquivoAceito "$($i.Desfazer.Original)") { $r += '; arquivo aceito neste programa' } } catch { } }
                               elseif ($exeConf) { try { $rc = Add-Confiavel "$exeConf" "Liberado por voce (#$($i.Id) $($i.Tipo))"; if ($rc) { $r += "; $rc" } } catch { } } }
                 'apagar'    { $r = Remove-Ameaca $i; $i.Estado = 'APAGADO' }
                 'confirmar' { $i.Estado = 'AMEACA CONFIRMADA'; $r = 'mantido isolado' }
@@ -2077,6 +2403,7 @@ function Get-Classificacao([string]$Exe, [string]$Argumentos, [string]$ClassId) 
     if ($texto -match $PadraoAtaque) { return @{ Nivel = 'isolar'; Arquivo = $arq; Motivo = 'comando com padrao de ataque (download, codigo escondido ou script remoto)' } }
     if (Test-Confiavel $arq) { return @{ Nivel = 'assinado'; Arquivo = $arq; Motivo = 'na sua lista de programas confiaveis' } }
     if (Test-Excecao $arq) { return @{ Nivel = 'assinado'; Arquivo = $arq; Motivo = 'na sua lista de excecoes (programa sem assinatura aprovado por voce)' } }
+    if ("$Argumentos" -notmatch $PadraoRemoto -and (Test-ProgramaAprovado $arq)) { return @{ Nivel = 'assinado'; Arquivo = $arq; Motivo = "parte do programa $((Find-Programa $arq).nome), que voce aprovou" } }
     if (Test-Suspeito $arq) { return @{ Nivel = 'isolar'; Arquivo = $arq; Motivo = 'programa sem assinatura em pasta suspeita' } }
     $ed = Get-Editor $arq
     $nome = [IO.Path]::GetFileName("$arq").ToLower()
@@ -2097,7 +2424,7 @@ function Get-Classificacao([string]$Exe, [string]$Argumentos, [string]$ClassId) 
                 if (Test-Suspeito $rc) { return @{ Nivel = 'isolar'; Arquivo = $rc; Motivo = "$nome executando arquivo sem assinatura em pasta suspeita" } }
                 $eds += [pscustomobject]@{ Arq = $rc; Ed = (Get-Editor $rc) }
             }
-            $ruim = $eds | Where-Object { $_.Ed -eq 'sem-assinatura' -or $_.Ed -eq 'inexistente' } | Select-Object -First 1
+            $ruim = $eds | Where-Object { $_.Ed -eq 'inexistente' -or ($_.Ed -eq 'sem-assinatura' -and -not (Test-ProgramaAprovado $_.Arq)) } | Select-Object -First 1
             if ($ruim) { return @{ Nivel = 'alertar'; Arquivo = $ruim.Arq; Motivo = "$nome executando $($ruim.Arq) ($($ruim.Ed))" } }
             if (-not ($eds | Where-Object { $_.Ed -ne 'microsoft' })) { return @{ Nivel = 'microsoft'; Arquivo = $arq; Motivo = "$nome abrindo componente da Microsoft" } }
             return @{ Nivel = 'assinado'; Arquivo = $arq; Motivo = "$nome abrindo programa assinado" }
@@ -2308,7 +2635,9 @@ function Get-TextoConfirmacao([string]$Acao, [string]$Id, $Valor = $null) {
                 $al = $null; try { $al = @(@(Read-JsonVigia 'alertas.json') | Where-Object { $_ -and "$($_.id)" -eq $Id }) | Select-Object -First 1 } catch { }
                 $t = 'este aviso'; if ($al) { $t = "$($al.titulo)" }
                 $vale = 'Vale so para este aviso: se acontecer de novo, ele pede a sua avaliacao outra vez.'
-                if ($al -and "$($al.selo)" -and "$($al.chave)") { $vale = "Ele lembra disso por $DiasConfianca dias ($($al.selo)); depois pergunta de novo." }
+                if ($al -and [int]$al.programa -and [int]$al.arquivoProg) { $vale = 'Vale para este arquivo, enquanto ele nao for trocado.' }
+                elseif ($al -and ([int]$al.programa -or $al.legado)) { $vale = "Vale para o programa inteiro por $DiasConfianca dias: os outros arquivos dele so sao avisados abaixo de $MinConfianca% de confianca." }
+                elseif ($al -and "$($al.selo)" -and "$($al.chave)") { $vale = "Ele lembra disso por $DiasConfianca dias ($($al.selo)); depois pergunta de novo." }
                 return "Responder FUI EU ao Vigia?`n$t`n$vale"
             } }
         'esquecerCompactado' {
@@ -2780,6 +3109,7 @@ function Get-ClassificacaoAlerta([string]$Nivel, [string]$Msg, [datetime]$Quando
     if ($Msg -match '^\[Entrada\] Tentativa de entrada recusada') { return & $r 'Entrada recusada (PIN, digital ou rosto)' 'info' 'Um ou dois de vez em quando é normal.' }
     if ($Msg -match '^\[Extensao nova\] (.+) \(([^)]+)\)') { return & $r "Extensão nova no $($Matches[2])" 'suspeito' "'$($Matches[1])': se não foi você que instalou, remova. Extensões podem ler o que você digita." }
     if ($Msg -match '^\[Download\] (.+?) - programa SEM assinatura') { return & $r 'Programa sem assinatura baixado' 'suspeito' "'$($Matches[1])' não tem assinatura digital: só abra se confiar na origem." }
+    if ($Msg -match '^\[Download\] (.+?) - (confianca de \d+%.*?) \| programa #') { return & $r 'Arquivo com pouca confiança no programa' 'suspeito' "'$($Matches[1])': $($Matches[2])." }
     if ($Msg -match '^\[Download\]') { return & $r 'Download com alerta' 'suspeito' 'O WebGuardian desconfiou do arquivo baixado.' }
     if ($Msg -match '^\[(Servico novo|Tarefa nova|Inicializacao nova)\] (.+?) - ') { return & $r "$($Matches[1] -replace 'Servico', 'Serviço' -replace 'Inicializacao', 'Inicialização'): $($Matches[2])" 'suspeito' 'Algo novo passou a rodar sozinho no Windows. Se você instalou um programa agora, é provável que seja dele.' }
     if ($Msg -match '^#(\d+) \[(\w+)\] ') { $tp = $TiposAgente[$Matches[2]]; if (-not $tp) { $tp = $Matches[2] }; return & $r "$tp isolado (#$($Matches[1]))" 'suspeito' 'O WebGuardian isolou o item; a análise dele está na aba Decisões.' }
@@ -2885,6 +3215,7 @@ function Get-CandidatoCongelar($Proc, $Conexao) {
     if (-not $cam -or (Test-Suspeito $cam) -or (Test-Confiavel $cam)) { return $null }
     if ($cam -notlike "$env:SystemDrive\Users\*" -or $cam -match '(?i)\\AppData\\') { return $null }
     if ((Get-Editor $cam) -ne 'sem-assinatura') { return $null }
+    if (Test-ProgramaAprovado $cam) { return $null }   # parte de um programa que você aprovou
     $c = 88; $ev = @('Sem assinatura digital', "Roda de $(Split-Path $cam)", "Conectado a $($Conexao.RemoteAddress):$($Conexao.RemotePort)")
     try { if ((Get-Item -LiteralPath $cam -ErrorAction Stop).CreationTime -gt (Get-Date).AddDays(-7)) { $c += 6; $ev += 'Arquivo criado nos últimos 7 dias' } } catch { }
     if (@(80, 443) -notcontains [int]$Conexao.RemotePort) { $c += 4; $ev += "Porta incomum ($($Conexao.RemotePort))" }
@@ -3846,6 +4177,7 @@ function Get-EstadoPainel {
                           @{ id = $_.Id; tipo = "$($_.Tipo)"; alvo = "$($_.Alvo)"; motivo = "$($_.Motivo)"; quando = "$($_.Quando)"; estado = "$($_.Estado)"
                              programa = $pg; excecao = [bool]($pg -and $exc -contains $pg) } })
         excecoes    = @(Get-Excecoes | ForEach-Object { @{ caminho = "$($_.caminho)"; desde = "$($_.desde)"; motivo = "$($_.motivo)" } })
+        programas   = @(try { Get-ProgramasPainel } catch { })
         log         = $log
         conexoes    = @($conexoes)
         agente      = $(try { Get-EstadoAgente } catch { $null })
@@ -4045,6 +4377,7 @@ function Invoke-PedidoPainel($ctx) {
                 'removerConfiavel' { $n = 0; if ([int]::TryParse($id, [ref]$n)) { Remove-Confiavel $n } else { 'Item invalido.' } }
                 'excecao'          { Invoke-ExcecaoItem $id }
                 'removerExcecao'   { $n = 0; if ([int]::TryParse($id, [ref]$n)) { Remove-Excecao $n } else { 'Item invalido.' } }
+                'removerPrograma'  { $n = 0; if ([int]::TryParse($id, [ref]$n)) { Remove-Programa $n } else { 'Item invalido.' } }
                 'liberar'         { Invoke-AcaoItem 'liberar' $id }
                 'apagar'          { Invoke-AcaoItem 'apagar' $id }
                 'isolarRede'      { Invoke-IsolarRede }
@@ -4266,6 +4599,8 @@ function Get-EstadoVigiaPainel {
     $al = @(Read-JsonVigia 'alertas.json'); $al = @($al | Where-Object { $_ })
     $r.perguntas = @($al | Where-Object { $_.pergunta -and -not $_.resposta } | Select-Object -Last 10 | ForEach-Object {
         $vale = 'só para este aviso'; if ("$($_.selo)" -and "$($_.chave)") { $vale = "$DiasConfianca dias ($($_.selo))" }
+        if ([int]$_.arquivoProg) { $vale = 'para este arquivo, enquanto ele não for trocado' }
+        elseif ([int]$_.programa -or $_.legado) { $vale = "para o programa inteiro por $DiasConfianca dias: os outros arquivos dele só são avisados abaixo de $MinConfianca% de confiança" }
         @{ id = [int]$_.id; quando = "$($_.quando)"; titulo = "$($_.titulo)"; explicacao = "$($_.explicacao)"; pergunta = "$($_.pergunta)"; vale = $vale } })
     $r.recentes = @($al | Where-Object { $_.resposta -ne 'historico' } | Select-Object -Last 6 | ForEach-Object {
         @{ id = [int]$_.id; quando = "$($_.quando)"; titulo = "$($_.titulo)"; veredito = "$($_.veredito)"; resposta = "$($_.resposta)"; respostaTexto = "$($_.respostaTexto)"; recomendacao = "$($_.recomendacao)"; msg = "$($_.msg)" } })
@@ -4876,7 +5211,7 @@ switch ($PSCmdlet.ParameterSetName) {
                     Step-Painel
                     Test-GatilhoPainel
                     try { Step-PedidoAtualizacao } catch { Write-Log 'INFO' "Erro no pedido de atualizacao: $_" }
-                    if ((Get-Date) -ge $proxDl) { try { Step-Downloads } catch { Write-Log 'INFO' "Erro downloads: $_" }; $proxDl = (Get-Date).AddSeconds(1) }
+                    if ((Get-Date) -ge $proxDl) { try { Step-Downloads } catch { Write-Log 'INFO' "Erro downloads: $_" }; try { Step-Programas } catch { Write-Log 'INFO' "Erro no contexto dos programas: $_" }; $proxDl = (Get-Date).AddSeconds(1) }
                     Start-Sleep -Milliseconds 100
                 }
             }
